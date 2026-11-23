@@ -656,6 +656,10 @@ body.light-mode .admin-graph { background: rgba(139,92,246,0.05); }
 .toast.restock:not(.hide){animation:toastInSlide .4s ease,pulseStatus 1.2s infinite .5s}
 #antiScamBanner.show{animation:toastInSlide .5s ease}
 #modalInput{z-index:1000002}
+.login-code-input{text-align:center;font-size:24px;letter-spacing:10px;font-weight:900}
+.login-timers{display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-size:11.5px;color:#9CA3AF}
+.login-timers b{color:#FBBF24;font-family:'Courier New',monospace}
+.login-lock-box{background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.45);border-radius:12px;padding:14px;margin-bottom:14px;color:#FCA5A5}
 </style>
 </head><body>
 <div id="antiScamBanner">
@@ -1011,24 +1015,42 @@ body.light-mode .admin-graph { background: rgba(139,92,246,0.05); }
         <div style="text-align:center;padding:20px 0;">
             <div style="font-size:70px;margin-bottom:12px;animation:pulseGlow 2s infinite;">🔐</div>
             <div class="modal-title" style="text-align:center;font-size:20px;margin-bottom:6px;">LOGIN PAKEL STORE</div>
-            <div style="font-size:11px;color:#A78BFA;letter-spacing:2px;font-weight:800;">MASUK PAKE ID TELEGRAM</div>
+            <div style="font-size:11px;color:#A78BFA;letter-spacing:2px;font-weight:800;">ID TELEGRAM + KODE VERIFIKASI</div>
         </div>
         <div class="modal-desc" style="text-align:center;">
             <b>📌 CARA LOGIN:</b><br><br>
-            1. Buka <b>Telegram</b><br>
-            2. Chat bot <b>@Pakel_Mlbb_Store_bot</b><br>
-            3. Ketik <b>/start</b><br>
-            4. Buka <b>Profil</b> → Copy <b>ID Telegram</b><br>
-            5. Paste ID di bawah ini<br><br>
-            <b style="color:#FFCC00;">⚠️ WAJIB START BOT DULU!</b>
+            1. Chat bot <b>@Pakel_Mlbb_Store_bot</b> lalu ketik <b>/start</b><br>
+            2. Buka <b>Profil</b> → copy <b>ID Telegram</b>, tempel di bawah<br>
+            3. Nama akunmu muncul → tekan <b>Kirim Kode</b><br>
+            4. Bot mengirim <b>kode 6 digit</b> (berlaku 5 menit, sekali pakai)<br>
+            5. Masukkan kode → centang hijau → masuk<br><br>
+            <b style="color:#FFCC00;">⚠️ 1 akun hanya bisa aktif di 1 perangkat</b>
         </div>
         <div class="form-group" style="margin-bottom:14px;">
             <label class="form-label">🆔 ID TELEGRAM ANDA</label>
-            <input type="text" class="form-input" id="inputLoginID" placeholder="Contoh: 8772023108" maxlength="15" inputmode="numeric">
-            <div id="loginStatus" style="margin-top:8px;font-size:11px;"></div>
+            <input type="text" class="form-input" id="inputLoginID" placeholder="Contoh: 8772023108" maxlength="15" inputmode="numeric" autocomplete="off">
+            <div id="loginStatus" style="margin-top:8px;font-size:11.5px;"></div>
         </div>
+        <div id="loginStepSend" style="display:none;margin-bottom:14px;">
+            <button class="btn-modal-primary" id="btnSendCode" style="width:100%;" onclick="sendLoginCode('login')">📨 KIRIM KODE VERIFIKASI</button>
+        </div>
+        <div id="loginLockBox" class="login-lock-box" style="display:none;">
+            <div id="loginLockText" style="font-size:12.5px;line-height:1.6;margin-bottom:12px;"></div>
+            <button class="btn-modal-primary" id="btnSendLogoutCode" style="width:100%;background:linear-gradient(135deg,#EF4444,#F59E0B);" onclick="sendLoginCode('logout')">📨 KIRIM KODE LOGOUT</button>
+        </div>
+        <div id="loginStepCode" style="display:none;margin-bottom:14px;">
+            <div class="modal-desc" id="loginCodeInfo" style="margin-bottom:12px;"></div>
+            <label class="form-label">🔑 KODE VERIFIKASI 6 DIGIT</label>
+            <input type="text" class="form-input login-code-input" id="inputLoginCode" placeholder="••••••" maxlength="6" inputmode="numeric" autocomplete="one-time-code">
+            <div id="loginCodeStatus" style="margin-top:8px;font-size:12px;min-height:16px;"></div>
+            <div class="login-timers">
+                <span>⏳ Kode berlaku: <b id="loginExpire">05:00</b></span>
+                <button type="button" class="btn-copy" id="btnResendCode" style="margin-left:0;" onclick="sendLoginCode(_loginMode)" disabled>⏳ Kirim ulang</button>
+            </div>
+        </div>
+        <div id="loginOkMark" style="display:none;text-align:center;margin-bottom:14px;"><div class="upload-check" style="margin:0 auto;">✓</div></div>
         <div class="modal-actions">
-            <button class="btn-modal-primary" id="btnSubmitLogin" onclick="submitLoginAPK()">🚀 MASUK PAKEL STORE</button>
+            <button class="btn-modal-primary" id="btnSubmitLogin" style="display:none;" disabled onclick="submitLoginAPK()">🚀 MASUK PAKEL STORE</button>
             <button class="btn-modal-secondary" onclick="openTelegram('Pakel_Mlbb_Store_bot')">📱 BUKA BOT TELEGRAM</button>
         </div>
     </div>
@@ -1150,6 +1172,19 @@ function checkAutoLoginAPK() {
         savedID = null;
     }
     
+    // ═══ CHECK 2b: tanpa token sesi server -> wajib login ulang (OTP)
+    if (savedID && !safeGetStorage('pakel_session_token')) {
+        console.log('[AUTH] token sesi tidak ada -> FORCE LOGIN');
+        try {
+            localStorage.removeItem('chat_id_apk');
+            localStorage.removeItem('chat_id');
+            localStorage.removeItem('pakel_welcome_shown');
+            localStorage.removeItem('pakel_session_start');
+        } catch(e) { console.warn('[AUTH] clear gagal', e); }
+        savedID = null;
+        sessionTs = null;
+    }
+
     // ═══ CHECK 3: Session expiry 7 hari
     var SESSION_MAX_AGE = 7 * 24 * 60 * 60 * 1000;  // 7 hari
     var now = Date.now();
@@ -1177,6 +1212,7 @@ function checkAutoLoginAPK() {
         // Auto-login
         safeSetStorage('chat_id', savedID);
         console.log('[AUTH] ✅ AUTO-LOGIN: ' + savedID);
+        setTimeout(_verifySessionBackground, 1500);
         // Refresh session timestamp
         try { localStorage.setItem('pakel_session_start', String(now)); } catch(e) { console.warn('[catch]', e); }
         // FIX v2.0: Toast welcome-back + sound khusus untuk returning user
@@ -1184,7 +1220,7 @@ function checkAutoLoginAPK() {
             var namaUser = safeGetStorage('user_name') || 'Player';
             try {
                 if (typeof showToast === 'function') {
-                    console.log('[AUTH] toast welcome-back dihapus');
+                    showToast('👋 Selamat datang kembali, <b>' + escapeHtml(namaUser) + '</b>!', 'welcome-back', 3500);
                 }
             } catch(e) { console.warn('[welcome-back]', e); }
         }, 2200);
@@ -1224,6 +1260,7 @@ function checkAutoLoginAPK() {
         m.classList.add('show');
         try { var _off = document.getElementById('offline'); if (_off) _off.classList.remove('show'); } catch(e) { console.warn('[catch]', e); }
         console.log('[AUTH] Login modal SHOW');
+        try { _loginResetSteps(true); } catch(e) { console.warn('[AUTH] reset login UI gagal', e); }
         var status = document.getElementById('loginStatus');
         if (status) status.innerHTML = '';
         var inp = document.getElementById('inputLoginID');
@@ -1245,117 +1282,363 @@ function checkAutoLoginAPK() {
     return false;
 }
 
-function submitLoginAPK() {
-    var input = document.getElementById('inputLoginID');
-    var status = document.getElementById('loginStatus');
-    var btn = document.getElementById('btnSubmitLogin');
-    var id = (input.value || '').trim();
-    
-    if (!isValidTelegramId(id)) {
-        if (status) status.innerHTML = '<span style="color:#EF4444;">❌ ID tidak valid (min 8 digit angka)</span>';
-        sError();
-        return;
+/* ===== LOGIN OTP 6 DIGIT + KUNCI 1 PERANGKAT ===== */
+var _loginMode = 'login';
+var _loginExpireAt = 0;
+var _loginResendAt = 0;
+var _loginTimer = null;
+var _loginBusy = false;
+var _loginIdTimer = null;
+var _sessInvalidBusy = false;
+
+function _el(id) { return document.getElementById(id); }
+
+function getDeviceId() {
+    var d = safeGetStorage('pakel_device_id');
+    if (d && /^[A-Za-z0-9_\-]{16,64}$/.test(d)) return d;
+    var a = '';
+    try {
+        var u = new Uint8Array(16);
+        crypto.getRandomValues(u);
+        a = Array.prototype.map.call(u, function(b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+    } catch (e) {
+        console.warn('[device] crypto tidak tersedia, pakai fallback', e);
+        for (var i = 0; i < 32; i++) a += Math.floor(Math.random() * 16).toString(16);
     }
-    
-    if (btn) { btn.disabled = true; btn.textContent = '⏳ Memverifikasi...'; }
-    if (status) status.innerHTML = '<span style="color:#FBBF24;">⏳ Cek ke server...</span>';
-    
-    verifyTelegramId(id).then(function(res) {
-        if (res.ok || res.unknown) {
+    safeSetStorage('pakel_device_id', a);
+    return a;
+}
+
+function _authHeaders() {
+    var h = { 'X-Device': getDeviceId() };
+    var t = safeGetStorage('pakel_session_token');
+    if (t) h['X-Session'] = t;
+    return h;
+}
+
+function _clearLocalLogin() {
+    try {
+        ['chat_id_apk', 'chat_id', 'pakel_session_start', 'pakel_welcome_shown', 'pakel_session_token', 'user_name'].forEach(function(k) { localStorage.removeItem(k); });
+    } catch (e) { console.warn('[auth] gagal hapus data login', e); }
+}
+
+function _msgHtml(color, text) { return '<span style="color:' + color + ';">' + text + '</span>'; }
+
+function _loginResetSteps(clearAll) {
+    if (_loginTimer) { clearInterval(_loginTimer); _loginTimer = null; }
+    _loginMode = 'login';
+    _loginExpireAt = 0;
+    _loginResendAt = 0;
+    var ids = ['loginStepSend', 'loginLockBox', 'loginStepCode', 'loginOkMark'];
+    ids.forEach(function(i) { var e = _el(i); if (e) e.style.display = 'none'; });
+    var btn = _el('btnSubmitLogin');
+    if (btn) { btn.style.display = 'none'; btn.disabled = true; btn.textContent = '🚀 MASUK PAKEL STORE'; }
+    var ci = _el('inputLoginCode'); if (ci) ci.value = '';
+    var cs = _el('loginCodeStatus'); if (cs) cs.innerHTML = '';
+    if (clearAll) {
+        var ii = _el('inputLoginID'); if (ii) ii.value = '';
+        var st = _el('loginStatus'); if (st) st.innerHTML = '';
+    }
+}
+
+function openLoginModal() {
+    _loginResetSteps(true);
+    var m = _el('modalLoginAPK');
+    if (m) m.classList.add('show');
+}
+
+function handleSessionInvalid(msg) {
+    if (_sessInvalidBusy) return;
+    _sessInvalidBusy = true;
+    setTimeout(function() { _sessInvalidBusy = false; }, 3000);
+    console.warn('[auth] sesi tidak valid:', msg);
+    _clearLocalLogin();
+    showToast('🔐 ' + escapeHtml(msg || 'Sesi berakhir, silakan login ulang.'), 'warning', 6000);
+    openLoginModal();
+}
+
+async function _verifySessionBackground() {
+    try {
+        var r = await safeFetch(API_URL + '/api/auth/check', { method: 'GET' });
+        if (r && r.ok) console.log('[auth] sesi valid');
+    } catch (e) { console.warn('[auth] cek sesi gagal (jaringan), dilewati', e); }
+}
+
+function onLoginIdInput() {
+    clearTimeout(_loginIdTimer);
+    _loginResetSteps(false);
+    var id = (_el('inputLoginID').value || '').trim();
+    var st = _el('loginStatus');
+    if (!id) { st.innerHTML = ''; return; }
+    if (!/^\d+$/.test(id)) { st.innerHTML = _msgHtml('#EF4444', '❌ ID Telegram hanya berisi angka'); return; }
+    if (id.length < 8) { st.innerHTML = ''; return; }
+    if (!isValidTelegramId(id)) { st.innerHTML = _msgHtml('#EF4444', '❌ ID tidak valid (8-15 digit)'); return; }
+    st.innerHTML = _msgHtml('#FBBF24', '⏳ Mencari akun...');
+    _loginIdTimer = setTimeout(function() { _lookupLoginId(id, false); }, 500);
+}
+
+async function _lookupLoginId(id, force) {
+    if (force) { try { delete _verifyCache[id]; } catch (e) { console.warn(e); } }
+    var st = _el('loginStatus');
+    var res = await verifyTelegramId(id);
+    if (((_el('inputLoginID').value || '').trim()) !== id) return;
+    var recheck = ' <a href="#" onclick="_lookupLoginId(\'' + id + '\', true); return false;" style="color:#06B6D4;">🔄 Cek ulang</a>';
+    if (res && res.ok && res.found) {
+        st.innerHTML = _msgHtml('#10B981', '✅ Akun ditemukan: <b>' + escapeHtml(res.nama || 'User') + '</b>' + (res.username ? ' (@' + escapeHtml(res.username) + ')' : ''));
+        _el('loginStepSend').style.display = 'block';
+    } else if (res && res.found === false) {
+        st.innerHTML = _msgHtml('#EF4444', '❌ Akun tidak ditemukan. Buka @' + BOT_USERNAME + ', tekan /start, lalu coba lagi.') + recheck;
+    } else {
+        st.innerHTML = _msgHtml('#FBBF24', '⚠️ Tidak bisa mengecek akun, periksa koneksi internet.') + recheck;
+    }
+}
+
+function _fmtMmSs(sec) {
+    sec = Math.max(0, sec);
+    return String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
+}
+
+function _loginTick() {
+    var now = Date.now();
+    var expSec = Math.ceil((_loginExpireAt - now) / 1000);
+    var resSec = Math.ceil((_loginResendAt - now) / 1000);
+    var ex = _el('loginExpire');
+    var rb = _el('btnResendCode');
+    var sb = _el('btnSubmitLogin');
+    var ci = _el('inputLoginCode');
+    if (ex) ex.textContent = _fmtMmSs(expSec);
+    if (rb) {
+        if (resSec > 0) { rb.disabled = true; rb.textContent = '⏳ Kirim ulang (' + resSec + ')'; }
+        else { rb.disabled = false; rb.textContent = '📨 Kirim ulang kode'; }
+    }
+    if (expSec <= 0) {
+        var cs = _el('loginCodeStatus');
+        if (cs && !cs.getAttribute('data-expired')) {
+            cs.setAttribute('data-expired', '1');
+            cs.innerHTML = _msgHtml('#EF4444', '⌛ Kode sudah kedaluwarsa. Silakan kirim ulang kode.');
+        }
+        if (sb) sb.disabled = true;
+    } else if (sb && ci) {
+        sb.disabled = (ci.value || '').length !== 6;
+    }
+}
+
+function _showCodeStep(expSec, resendSec) {
+    _el('loginStepSend').style.display = 'none';
+    _el('loginLockBox').style.display = 'none';
+    _el('loginStepCode').style.display = 'block';
+    var sb = _el('btnSubmitLogin');
+    sb.style.display = 'block';
+    sb.disabled = true;
+    sb.textContent = (_loginMode === 'logout') ? '🚪 LOGOUT PERANGKAT LAIN' : '🚀 MASUK PAKEL STORE';
+    var info = _el('loginCodeInfo');
+    if (info) {
+        info.innerHTML = (_loginMode === 'logout')
+            ? '<b>🚨 Kode logout perangkat lain</b> sudah dikirim ke Telegram kamu lewat bot. Masukkan kode untuk mengeluarkan perangkat lama dari akunmu.'
+            : '<b>📨 Kode verifikasi</b> 6 digit sudah dikirim ke Telegram kamu lewat bot. Kode berlaku <b>5 menit</b> dan hanya bisa dipakai <b>1 kali</b>. Jangan bagikan ke siapa pun.';
+    }
+    var cs = _el('loginCodeStatus');
+    cs.removeAttribute('data-expired');
+    cs.innerHTML = '';
+    var ci = _el('inputLoginCode');
+    ci.value = '';
+    _loginExpireAt = Date.now() + (expSec * 1000);
+    _loginResendAt = Date.now() + (resendSec * 1000);
+    if (_loginTimer) clearInterval(_loginTimer);
+    _loginTick();
+    _loginTimer = setInterval(_loginTick, 1000);
+    setTimeout(function() { try { ci.focus(); } catch (e) { console.warn(e); } }, 200);
+}
+
+function _showLockBox(device, msg) {
+    _el('loginStepSend').style.display = 'none';
+    _el('loginStepCode').style.display = 'none';
+    _el('btnSubmitLogin').style.display = 'none';
+    var box = _el('loginLockBox');
+    box.style.display = 'block';
+    _el('loginLockText').innerHTML = '🔒 Akun ini telah aktif di perangkat <b>' + escapeHtml(device || 'lain') + '</b>.<br>Apakah ingin logout perangkat tersebut?';
+    soundWarning();
+}
+
+async function sendLoginCode(purpose) {
+    if (_loginBusy) return;
+    var id = (_el('inputLoginID').value || '').trim();
+    if (!isValidTelegramId(id)) { showToast('❌ ID Telegram tidak valid', 'error', 3000); return; }
+    purpose = purpose || 'login';
+    _loginBusy = true;
+    var b1 = _el('btnSendCode'), b2 = _el('btnSendLogoutCode'), rb = _el('btnResendCode');
+    [b1, b2].forEach(function(b) { if (b) { b.disabled = true; b.textContent = '⏳ Mengirim kode...'; } });
+    if (rb) rb.disabled = true;
+    var st = _el('loginStatus');
+    try {
+        var r = await safeFetch(API_URL + '/api/auth/send-code', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: id, device_id: getDeviceId(), purpose: purpose }),
+            timeoutMs: 20000, skipAuthHandler: true
+        });
+        var j = await safeJson(r);
+        if (j && j.status === 'OK') {
+            _loginMode = purpose;
+            _showCodeStep(j.expires_in || 300, j.cooldown || 60);
+            showToast('📨 Kode terkirim ke Telegram kamu', 'success', 3500);
+        } else if (j && j.code === 'COOLDOWN') {
+            _loginMode = purpose;
+            _showCodeStep(j.expires_in || 0, j.retry_after || 60);
+            _el('loginCodeStatus').innerHTML = _msgHtml('#FBBF24', '⏳ ' + escapeHtml(j.message));
+        } else if (j && j.code === 'DEVICE_LOCKED') {
+            _showLockBox(j.device, j.message);
+        } else {
+            var m = (j && j.message) ? j.message : 'Gagal mengirim kode';
+            st.innerHTML = _msgHtml('#EF4444', '❌ ' + escapeHtml(m));
+            showToast('❌ ' + escapeHtml(m), 'error', 5000);
+            if (_el('loginStepCode').style.display === 'none') {
+                if (purpose === 'logout') _el('loginLockBox').style.display = 'block';
+                else _el('loginStepSend').style.display = 'block';
+            }
+        }
+    } catch (e) {
+        console.warn('[auth] send-code gagal', e);
+        st.innerHTML = _msgHtml('#EF4444', '❌ Koneksi bermasalah. Periksa internet lalu coba lagi.');
+        if (_el('loginStepCode').style.display === 'none') {
+            if (purpose === 'logout') _el('loginLockBox').style.display = 'block';
+            else _el('loginStepSend').style.display = 'block';
+        }
+    } finally {
+        _loginBusy = false;
+        if (b1) { b1.disabled = false; b1.textContent = '📨 KIRIM KODE VERIFIKASI'; }
+        if (b2) { b2.disabled = false; b2.textContent = '📨 KIRIM KODE LOGOUT'; }
+    }
+}
+
+function onLoginCodeInput() {
+    var ci = _el('inputLoginCode');
+    var v = (ci.value || '').replace(/\D/g, '').slice(0, 6);
+    if (ci.value !== v) ci.value = v;
+    var cs = _el('loginCodeStatus');
+    if (cs && !cs.getAttribute('data-expired')) cs.innerHTML = '';
+    var sb = _el('btnSubmitLogin');
+    if (sb) sb.disabled = (v.length !== 6) || (Date.now() >= _loginExpireAt);
+}
+
+function _shakeCode() {
+    var ci = _el('inputLoginCode');
+    if (!ci) return;
+    ci.style.animation = 'none';
+    void ci.offsetWidth;
+    ci.style.animation = 'shake 0.4s 2';
+}
+
+async function submitLoginAPK() {
+    if (_loginBusy) return;
+    var id = (_el('inputLoginID').value || '').trim();
+    var code = (_el('inputLoginCode').value || '').trim();
+    var cs = _el('loginCodeStatus');
+    var btn = _el('btnSubmitLogin');
+    if (!isValidTelegramId(id)) { cs.innerHTML = _msgHtml('#EF4444', '❌ ID tidak valid'); soundError(); return; }
+    if (!/^\d{6}$/.test(code)) { cs.innerHTML = _msgHtml('#EF4444', '❌ Kode harus 6 digit angka'); soundError(); return; }
+    _loginBusy = true;
+    var origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ Memverifikasi...';
+    try {
+        var r = await safeFetch(API_URL + '/api/auth/verify', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: id, code: code, device_id: getDeviceId(), purpose: _loginMode }),
+            timeoutMs: 20000, skipAuthHandler: true
+        });
+        var j = await safeJson(r);
+        if (j && j.status === 'OK' && _loginMode === 'logout') {
+            showToast('✅ Perangkat lain berhasil dikeluarkan. Silakan login.', 'success', 5000);
+            _loginResetSteps(false);
+            await _lookupLoginId(id, false);
+            return;
+        }
+        if (j && j.status === 'OK' && j.token) {
+            if (_loginTimer) { clearInterval(_loginTimer); _loginTimer = null; }
+            safeSetStorage('pakel_session_token', j.token);
             safeSetStorage('chat_id', id);
             safeSetStorage('chat_id_apk', id);
-                // Save session timestamp (auto-fix)
-                try { localStorage.setItem('pakel_session_start', String(Date.now())); } catch(e) { console.warn('[catch]', e); }
+            if (j.nama) safeSetStorage('user_name', j.nama);
+            safeSetStorage('pakel_session_start', String(Date.now()));
             try {
-                var _iv = localStorage.getItem('pakelstore_version');
-                if (_iv) localStorage.setItem('pakel_login_version', _iv);
-            } catch(e) { console.warn('[catch]', e); }
-                console.log('[AUTH] Session started (auto-fix) at ' + new Date().toISOString());
-            var nameEl = document.getElementById('welcomeName');
-            if (nameEl && res.nama) nameEl.textContent = res.nama;
-            if (status) status.innerHTML = '<span style="color:#10B981;">✅ Login berhasil!</span>';
-            // FIX v3.0: sound login success di momen ini
-            if (typeof soundLoginSuccess === 'function') soundLoginSuccess();
+                var iv = localStorage.getItem('pakelstore_version');
+                if (iv) localStorage.setItem('pakel_login_version', iv);
+            } catch (e) { console.warn('[auth] simpan versi gagal', e); }
+            var nameEl = _el('welcomeName');
+            if (nameEl && j.nama) nameEl.textContent = j.nama;
+            _el('loginStepCode').style.display = 'none';
+            btn.style.display = 'none';
+            _el('loginOkMark').style.display = 'block';
+            _el('loginStatus').innerHTML = _msgHtml('#10B981', '✅ Verifikasi berhasil!');
+            soundLoginSuccess();
             haptic([80, 40, 80]);
-
-            // FIX v2.0: Flow notif berurutan
-            // [1] Tutup modal login (0.7s)
-            // [2] Toast welcome-first + sound ceria (0.9s)
-            // [3] Modal Welcome
-            // [4] Modal Disclaimer
-            // [5] Banner anti-scam
-
-            // STEP 1: Tutup modal login
             setTimeout(function() {
-                var m = document.getElementById('modalLoginAPK');
+                var m = _el('modalLoginAPK');
                 if (m) m.classList.remove('show');
-            }, 700);
-
-            // STEP 2: Toast welcome-first + sound (dari showToast type 'welcome')
-            setTimeout(function() {
-                var namaUser = res.nama || 'Player';
-                try {
-                    if (typeof showToast === 'function') {
-                        console.log('[AUTH] toast selamat datang dihapus');
-                    }
-                } catch(e) { console.warn('[catch]', e); }
-            }, 900);
-
-            // STEP 3: Modal welcome — tunggu toast hilang
-            setTimeout(function() {
-                var _waitLoginClose = function() {
-                    var lm = document.getElementById('modalLoginAPK');
-                    if (lm && lm.classList.contains('show')) {
-                        setTimeout(_waitLoginClose, 400);
-                        return;
-                    }
-                    if (typeof showWelcomeModal === 'function') showWelcomeModal();
-                };
-                _waitLoginClose();
-            }, 1000);
-        } else {
-            if (status) status.innerHTML = '<span style="color:#EF4444;">❌ ' + (res.reason || 'ID tidak terdaftar') + '<br>Mulai bot @Pakel_Mlbb_Store_bot dulu ya!</span>';
-            sError();
-            if (btn) { btn.disabled = false; btn.textContent = '🚀 MASUK PAKEL STORE'; }
+                _loginResetSteps(true);
+            }, 1200);
+            setTimeout(function() { if (typeof showWelcomeModal === 'function') showWelcomeModal(); }, 1900);
+            return;
         }
-    }).catch(function() {
-        safeSetStorage('chat_id', id);
-        safeSetStorage('chat_id_apk', id);
-        try { localStorage.setItem('pakel_session_start', String(Date.now())); } catch(e) { console.warn('[catch]', e); }
-        if (status) status.innerHTML = '<span style="color:#10B981;">✅ Login tersimpan!</span>';
-        setTimeout(function() {
-            var m = document.getElementById('modalLoginAPK');
-            if (m) m.classList.remove('show');
-            /* login toast removed */
-        }, 800);
-    });
+        var msg = (j && j.message) ? j.message : 'Verifikasi gagal';
+        var codeErr = j && j.code;
+        if (codeErr === 'CODE_WRONG') {
+            cs.innerHTML = _msgHtml('#EF4444', '❌ Mohon maaf kode salah, silahkan coba lagi.');
+            showToast('❌ Mohon maaf kode salah, silahkan coba lagi.', 'error', 4000);
+            _el('inputLoginCode').value = '';
+            _shakeCode();
+        } else if (codeErr === 'CODE_EXPIRED') {
+            cs.setAttribute('data-expired', '1');
+            _loginExpireAt = 0;
+            cs.innerHTML = _msgHtml('#EF4444', '❌ ' + escapeHtml(msg));
+            showToast('❌ ' + escapeHtml(msg), 'error', 5000);
+            _el('inputLoginCode').value = '';
+        } else if (codeErr === 'DEVICE_LOCKED') {
+            _showLockBox(j.device, msg);
+        } else {
+            cs.innerHTML = _msgHtml('#EF4444', '❌ ' + escapeHtml(msg));
+            showToast('❌ ' + escapeHtml(msg), 'error', 5000);
+        }
+        soundError();
+    } catch (e) {
+        console.warn('[auth] verify gagal', e);
+        cs.innerHTML = _msgHtml('#EF4444', '❌ Koneksi bermasalah. Periksa internet lalu coba lagi.');
+        soundError();
+    } finally {
+        _loginBusy = false;
+        if (btn && btn.style.display !== 'none') {
+            btn.textContent = origText;
+            btn.disabled = ((_el('inputLoginCode').value || '').length !== 6) || (Date.now() >= _loginExpireAt);
+        }
+    }
 }
 
 function logoutAPK() {
     showConfirmModal({
         title: '🚪 LOGOUT APK?',
-        desc: 'Kamu akan keluar dari Pakel Store. ID Telegram akan dihapus.',
+        desc: 'Kamu akan keluar dari akun ini di perangkat ini. Untuk masuk lagi kamu perlu kode verifikasi baru.',
         okText: '✅ YA, LOGOUT',
         cancelText: '❌ BATAL',
         okColor: 'red'
-    }).then(function(yes) {
-        if (yes) {
-            try { 
-                localStorage.removeItem('chat_id_apk'); 
-                localStorage.removeItem('chat_id');
-                localStorage.removeItem('pakel_session_start');
-                localStorage.removeItem('pakel_welcome_shown');
-            } catch(e) { console.warn('[catch]', e); }
-            // FIX #7: clear verify cache biar gak memory leak
-            try {
-                if (typeof _verifyCache !== 'undefined' && _verifyCache) {
-                    Object.keys(_verifyCache).forEach(function(k) { delete _verifyCache[k]; });
-                }
-            } catch(e) { console.warn('[catch]', e); }
-            location.reload();
-        }
+    }).then(async function(yes) {
+        if (!yes) return;
+        try {
+            await safeFetch(API_URL + '/api/auth/logout', { method: 'POST', timeoutMs: 4000, skipAuthHandler: true });
+        } catch (e) { console.warn('[logout] server tidak terjangkau, logout lokal saja', e); }
+        _clearLocalLogin();
+        try {
+            if (typeof _verifyCache !== 'undefined' && _verifyCache) {
+                Object.keys(_verifyCache).forEach(function(k) { delete _verifyCache[k]; });
+            }
+        } catch (e) { console.warn('[logout] clear cache gagal', e); }
+        location.reload();
     });
 }
+
+document.addEventListener('DOMContentLoaded', function() {
+    var a = _el('inputLoginID'); if (a) a.addEventListener('input', onLoginIdInput);
+    var c = _el('inputLoginCode'); if (c) c.addEventListener('input', onLoginCodeInput);
+});
 
 /* ===== SOUND SYSTEM ===== */
 let _audioCtx = null;
@@ -1551,14 +1834,28 @@ const MAX_RETRY = 2;
 /* SAFE HELPERS */
 async function safeFetch(url, options) {
     options = options || {};
-    /* FIX: timeout bisa diatur per-request (options.timeoutMs). Default tetap 8 dtk. */
+    /* timeout bisa diatur per-request (options.timeoutMs). Default 8 dtk. */
     const timeoutMs = options.timeoutMs || FETCH_TIMEOUT_MS;
     delete options.timeoutMs;
+    const skipAuth = !!options.skipAuthHandler;
+    delete options.skipAuthHandler;
+    const isApi = (typeof url === 'string') && url.indexOf(API_URL + '/api/') === 0;
+    const hadToken = !!safeGetStorage('pakel_session_token');
+    if (isApi) options.headers = Object.assign({}, _authHeaders(), options.headers || {});
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     options.signal = controller.signal;
-    try { const r = await fetch(url, options); clearTimeout(timeoutId); return r; }
-    catch(e) { clearTimeout(timeoutId); throw e; }
+    try {
+        const r = await fetch(url, options);
+        clearTimeout(timeoutId);
+        if (isApi && hadToken && !skipAuth && r.status === 401) {
+            try {
+                const j = await r.clone().json();
+                if (j && j.code === 'SESSION_INVALID') handleSessionInvalid(j.message);
+            } catch (e2) { console.warn('[safeFetch] baca 401 gagal', e2); }
+        }
+        return r;
+    } catch (e) { clearTimeout(timeoutId); throw e; }
 }
 
 async function safeJson(response) {
@@ -1931,7 +2228,7 @@ function restoreLastState() {
             var poinOrder = null;
             try { poinOrder = JSON.parse(savedPoinModal); } catch(e) { console.warn('[catch]', e); }
             if (poinOrder && poinOrder.resi) {
-                fetch(API_URL + '/api/cek-resi?resi=' + encodeURIComponent(poinOrder.resi))
+                safeFetch(API_URL + '/api/cek-resi?resi=' + encodeURIComponent(poinOrder.resi))
                     .then(function(r) { return r.json(); })
                     .then(function(j) {
                         if (j && j.order && j.order.status === 'PENDING') {
@@ -1957,7 +2254,7 @@ function restoreLastState() {
             var invData = null;
             try { invData = JSON.parse(savedInvoice); } catch(e) { invData = null; }
             if (invData && invData.resi) {
-                fetch(API_URL + '/api/cek-resi?resi=' + encodeURIComponent(invData.resi))
+                safeFetch(API_URL + '/api/cek-resi?resi=' + encodeURIComponent(invData.resi))
                     .then(function(r) { return r.json(); })
                     .then(function(j) {
                         if (j && j.order && j.order.status === 'PENDING') {
@@ -6323,6 +6620,7 @@ function forceLoginNow() {
         localStorage.removeItem('chat_id');
         localStorage.removeItem('pakel_session_start');
         localStorage.removeItem('pakel_welcome_shown');
+        localStorage.removeItem('pakel_session_token');
         // FIX #10: clear pending order biar gak nyasar ke sesi lama
         Object.keys(localStorage).forEach(function(k) {
             if (k.indexOf('pending_order_') === 0) localStorage.removeItem(k);
@@ -7077,6 +7375,7 @@ async function execAdminCmd(cmdArg) {
             cmdLog('  /block USERID         \u2192 Block user', '#B0B7C3');
             cmdLog('  /unblock USERID       \u2192 Unblock user', '#B0B7C3');
             cmdLog('  /blocklist            \u2192 Liat user ter-block', '#B0B7C3');
+            cmdLog('  /kick USERID          \u2192 Keluarkan semua sesi login APK user', '#B0B7C3');
             cmdLog('');
             cmdLog('\uD83D\uDCCA STATISTIK', '#FBBF24');
             cmdLog('  /stats                \u2192 Statistik hari ini', '#B0B7C3');
@@ -7306,6 +7605,17 @@ async function execAdminCmd(cmdArg) {
                     }
                 } else cmdLog('  \u2705 Tidak ada user ter-block', '#10B981');
             } else cmdLog('\u274C Gagal', '#EF4444');
+            return;
+        }
+
+        // ===== KICK SESI LOGIN APK =====
+        if (head === '/kick') {
+            var kuid = (parts[1] || '').trim();
+            if (!kuid) { cmdLog('\u274C Format: /kick USERID', '#EF4444'); return; }
+            var rk = await safeFetch(API_URL + '/api/admin/kick-session', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Token': _adminToken }, body: JSON.stringify({ chat_id: kuid }) });
+            var jk = await safeJson(rk);
+            if (jk && jk.status === 'OK') cmdLog('\u2705 ' + jk.removed + ' sesi login ' + kuid + ' dihapus', '#10B981');
+            else cmdLog('\u274C ' + (jk && jk.message ? jk.message : 'Gagal'), '#EF4444');
             return;
         }
 

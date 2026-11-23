@@ -158,7 +158,489 @@ def _user_registered(chat_id):
     return str(chat_id) in _read_user_ids()
 
 
+# =====================================================================================
+#  AUTH v1 — LOGIN OTP 6 DIGIT + SESI 1 AKUN = 1 PERANGKAT
+#  - Kode acak (secrets), dihash, berlaku 5 menit, sekali pakai, maks 5x salah.
+#  - Kirim ulang kode: jeda 60 detik (dipaksa di server, bukan cuma di tampilan).
+#  - Sesi disimpan di sessions.txt (hash token). 1 akun hanya boleh aktif di 1 perangkat.
+#  - Pemilik bisa membuka kunci lewat /logoutapk di bot (atau admin: /kick).
+#  - Semua endpoint data user wajib header X-Session + X-Device (decorator _user_auth).
+# =====================================================================================
+import ipaddress
+from flask import g
+from shared_locks import sessions_lock
+
+F_SESSIONS = os.path.join(DATA_DIR, "sessions.txt")
+OTP_TTL = 300             # kode berlaku 5 menit
+OTP_RESEND = 60           # jeda kirim ulang 1 menit
+OTP_MAX_TRIES = 5         # salah maksimal per kode
+OTP_MAX_SEND_PER_HOUR = 5
+SESSION_TTL = 7 * 86400   # sesi mati kalau 7 hari tidak dipakai
+_SERVER_SECRET = secrets.token_hex(32)
+_otp = {}                 # chat_id -> {h, exp, sent, tries, dev}
+_otp_sends = {}           # chat_id -> [timestamp kirim]
+_otp_verify = {}          # chat_id -> [timestamp verifikasi]
+_otp_lock = threading.RLock()
+_sess_cache = {'sig': None, 'rows': []}
+_geo_cache = {}
+_notify_cool = {}
+
+
+def _otp_hash(chat_id, code):
+    return hashlib.sha256((_SERVER_SECRET + ':' + str(chat_id) + ':' + str(code)).encode()).hexdigest()
+
+
+def _tok_hash(token):
+    return hashlib.sha256(str(token).encode()).hexdigest()
+
+
+F_OTP_HIST = os.path.join(DATA_DIR, "otp_history.txt")
+_otp_used = None          # chat_id -> set hash kode yang PERNAH dipakai (permanen, tahan restart)
+
+
+def _otp_used_load():
+    global _otp_used
+    if _otp_used is None:
+        used = {}
+        try:
+            with open(F_OTP_HIST, 'r', encoding='utf-8') as f:
+                for line in f:
+                    p = line.strip().split('|')
+                    if len(p) == 2:
+                        used.setdefault(p[0], set()).add(p[1])
+        except FileNotFoundError:
+            pass
+        _otp_used = used
+    return _otp_used
+
+
+def _gen_code(chat_id, key=None):
+    # Kode 6 digit acak kriptografis. Satu akun TIDAK PERNAH mendapat kode yang sama dua kali
+    # (riwayat permanen di otp_history.txt) dan pola lemah ditolak.
+    with _otp_lock:
+        used = _otp_used_load().setdefault(chat_id, set())
+        for _ in range(500):
+            code = '%06d' % secrets.randbelow(1000000)
+            if len(set(code)) == 1 or code in ('123456', '654321', '012345', '123123', '121212'):
+                continue
+            hh = hashlib.sha256(('otphist:' + chat_id + ':' + code).encode()).hexdigest()[:16]
+            if hh in used:
+                continue
+            used.add(hh)
+            try:
+                with _safe_lock('otp_history'):
+                    with open(F_OTP_HIST, 'a', encoding='utf-8') as f:
+                        f.write(chat_id + '|' + hh + '\n')
+            except Exception as e:
+                print('[API] gagal tulis otp_history: ' + str(e))
+            return code, _otp_hash(key or chat_id, code)
+    raise RuntimeError('gagal membuat kode unik')
+
+
+def _short_ua(ua):
+    ua = ua or ''
+    m = re.search(r'Android\s([\d.]+);\s*([^;)]+)', ua)
+    if m:
+        return 'Android ' + m.group(1) + ' - ' + m.group(2).strip()[:30]
+    if 'iPhone' in ua or 'iPad' in ua:
+        return 'iPhone/iPad (iOS)'
+    if 'Windows' in ua:
+        return 'Windows PC'
+    if 'Macintosh' in ua:
+        return 'Mac'
+    if 'Linux' in ua:
+        return 'Linux'
+    return 'Perangkat tidak dikenal'
+
+
+def _geo_lookup(ip):
+    # Perkiraan lokasi dari IP (ip-api.com, timeout singkat, di-cache 1 jam). Tidak pernah melempar error.
+    try:
+        if not ip or ip == 'unknown':
+            return 'Tidak diketahui'
+        a = ipaddress.ip_address(ip)
+        if a.is_private or a.is_loopback:
+            return 'Jaringan lokal'
+        c = _geo_cache.get(ip)
+        if c and time.time() - c[0] < 3600:
+            return c[1]
+        r = req.get('http://ip-api.com/json/' + ip, params={'fields': 'status,country,regionName,city,isp', 'lang': 'id'}, timeout=2.5)
+        d = r.json()
+        if d.get('status') == 'success':
+            txt = ', '.join([x for x in (d.get('city'), d.get('regionName'), d.get('country')) if x])
+            if d.get('isp'):
+                txt += ' (' + d['isp'] + ')'
+        else:
+            txt = 'Tidak diketahui'
+        if len(_geo_cache) > 2000:
+            _geo_cache.clear()
+        _geo_cache[ip] = (time.time(), txt)
+        return txt
+    except Exception as e:
+        print('[API] geo lookup gagal: ' + str(e))
+        return 'Tidak diketahui'
+
+
+def _tg_get_chat(chat_id):
+    try:
+        if not TELEGRAM_TOKEN:
+            return None
+        r = req.get('https://api.telegram.org/bot' + TELEGRAM_TOKEN + '/getChat', params={'chat_id': chat_id}, timeout=4)
+        d = r.json()
+        if d.get('ok'):
+            return d.get('result', {})
+    except Exception as e:
+        print('[API] getChat gagal: ' + str(e))
+    return None
+
+
+def _tg_name(chat):
+    if not chat:
+        return 'User'
+    nama = ' '.join(filter(None, [chat.get('first_name'), chat.get('last_name')])) or chat.get('title') or 'User'
+    return nama.strip()
+
+
+# ---------- sesi (file sessions.txt: chat|tokenhash|device|created|last|ip|country|ua) ----------
+def _sess_sig():
+    try:
+        st = os.stat(F_SESSIONS)
+        return (st.st_mtime_ns, st.st_size)
+    except FileNotFoundError:
+        return None
+
+
+def _sess_load():
+    with sessions_lock:
+        sig = _sess_sig()
+        if sig == _sess_cache['sig']:
+            return _sess_cache['rows']
+        rows = []
+        if sig is not None:
+            with open(F_SESSIONS, 'r', encoding='utf-8') as f:
+                for line in f:
+                    p = line.rstrip('\n').split('|')
+                    if len(p) < 8:
+                        continue
+                    try:
+                        rows.append({'chat': p[0], 'th': p[1], 'dev': p[2], 'created': int(p[3]), 'last': int(p[4]),
+                                     'ip': p[5], 'country': p[6], 'ua': p[7]})
+                    except ValueError as e:
+                        print('[API] baris sessions.txt rusak dilewati: ' + str(e))
+        _sess_cache['sig'] = sig
+        _sess_cache['rows'] = rows
+        return rows
+
+
+def _sess_save(rows):
+    text = ''.join('|'.join([r['chat'], r['th'], r['dev'], str(r['created']), str(r['last']), r['ip'], r['country'], r['ua']]) + '\n' for r in rows)
+    with sessions_lock:
+        with _safe_lock('sessions'):
+            _write_atomic(F_SESSIONS, text)
+        _sess_cache['sig'] = _sess_sig()
+        _sess_cache['rows'] = rows
+
+
+def _active_session(chat_id):
+    now = int(time.time())
+    for r in _sess_load():
+        if r['chat'] == str(chat_id) and now - r['last'] < SESSION_TTL:
+            return r
+    return None
+
+
+def _kick_sessions(chat_id):
+    with sessions_lock:
+        rows = _sess_load()
+        keep = [r for r in rows if r['chat'] != str(chat_id)]
+        removed = len(rows) - len(keep)
+        if removed:
+            _sess_save(keep)
+        return removed
+
+
+def _auth_session():
+    tok = request.headers.get('X-Session', '').strip()
+    dev = request.headers.get('X-Device', '').strip()
+    if not tok or not dev or len(tok) > 128 or len(dev) > 64:
+        return None
+    th = _tok_hash(tok)
+    now = int(time.time())
+    with sessions_lock:
+        for r in _sess_load():
+            if hmac.compare_digest(r['th'], th):
+                if now - r['last'] >= SESSION_TTL:
+                    return None
+                if not hmac.compare_digest(r['dev'], dev):
+                    return None
+                if is_user_banned(r['chat']):
+                    return None
+                if now - r['last'] > 1800:   # perpanjang sesi, tulis file jarang-jarang
+                    r['last'] = now
+                    _sess_save(list(_sess_cache['rows']))
+                return r
+    return None
+
+
+def _user_auth(fn):
+    @functools.wraps(fn)
+    def wrapper(*a, **k):
+        r = _auth_session()
+        if r is None:
+            return jsonify({"status": "ERROR", "code": "SESSION_INVALID",
+                            "message": "Sesi login berakhir atau tidak valid. Silakan login ulang."}), 401
+        supplied = request.args.get('chat_id') or request.form.get('chat_id') or _get_json().get('chat_id')
+        if supplied and str(supplied).strip() != r['chat']:
+            return jsonify({"status": "ERROR", "code": "SESSION_MISMATCH",
+                            "message": "ID tidak sesuai dengan akun yang sedang login."}), 403
+        g.session = r
+        return fn(*a, **k)
+    return wrapper
+
+
+# ---------- notifikasi Telegram ----------
+def _wib_now():
+    return datetime.now(WIB).strftime('%d-%m-%Y %H:%M:%S WIB')
+
+
+_HARI = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu']
+
+
+def _wib_fmt(ts):
+    d = datetime.fromtimestamp(ts, WIB)
+    return _HARI[d.weekday()] + ', ' + d.strftime('%d-%m-%Y %H:%M:%S WIB')
+
+
+def _notify_login_ok(chat_id, ip, ua):
+    try:
+        geo = _geo_lookup(ip)
+        text = ("✅ <b>AKUNMU LOGIN DI APK PAKEL STORE</b>\n\n"
+                "📱 Perangkat: <b>" + _esc(_short_ua(ua)) + "</b>\n"
+                "🌐 IP: <code>" + _esc(ip) + "</code>\n"
+                "📍 Lokasi (perkiraan): " + _esc(geo) + "\n"
+                "🕐 Waktu: " + _esc(_wib_now()) + "\n\n"
+                "Kalau ini <b>bukan kamu</b>, tekan tombol di bawah atau ketik /logoutapk untuk mengeluarkan semua perangkat.")
+        markup = {"inline_keyboard": [[{"text": "🚪 Bukan saya - keluarkan semua perangkat", "callback_data": "apk_kick"}]]}
+        send_message_with_buttons_to_telegram(chat_id, text, markup)
+    except Exception as e:
+        print('[API] notif login gagal: ' + str(e))
+
+
+def _notify_device_blocked(chat_id, ip, ua):
+    try:
+        now = time.time()
+        if now - _notify_cool.get(chat_id, 0) < 600:
+            return
+        _notify_cool[chat_id] = now
+        if len(_notify_cool) > 5000:
+            _notify_cool.clear()
+        geo = _geo_lookup(ip)
+        text = ("🚫 <b>PERCOBAAN LOGIN DITOLAK</b>\n\n"
+                "Ada yang mencoba login ke akunmu dari perangkat lain, tapi akunmu sedang aktif di perangkat yang lain, jadi ditolak.\n\n"
+                "📱 Perangkat: <b>" + _esc(_short_ua(ua)) + "</b>\n"
+                "🌐 IP: <code>" + _esc(ip) + "</code>\n"
+                "📍 Lokasi (perkiraan): " + _esc(geo) + "\n"
+                "🕐 Waktu: " + _esc(_wib_now()) + "\n\n"
+                "Kalau itu kamu dan mau pindah HP, ketik /logoutapk lalu login lagi di HP baru.")
+        send_message_to_telegram(chat_id, text)
+    except Exception as e:
+        print('[API] notif blokir perangkat gagal: ' + str(e))
+
+
+_LOCK_MSG = ("Akun ini sedang login di perangkat lain. Logout dulu dari perangkat tersebut, "
+             "atau kirim /logoutapk ke bot Telegram untuk mengeluarkan semua perangkat.")
+
+
+def _auth_fail(code, msg, status, **extra):
+    d = {"status": "ERROR", "code": code, "message": msg}
+    d.update(extra)
+    return jsonify(d), status
+
+
+@app.route('/api/auth/send-code', methods=['POST'])
+def api_auth_send_code():
+    try:
+        data = _get_json()
+        chat_id = str(data.get('chat_id', '')).strip()
+        dev = str(data.get('device_id', '')).strip()
+        purpose = str(data.get('purpose', 'login')).strip().lower()
+        if purpose not in ('login', 'logout'):
+            return _auth_fail('BAD_PURPOSE', 'Tujuan kode tidak valid.', 400)
+        key = chat_id + ':' + purpose
+        if not re.fullmatch(r'\d{8,15}', chat_id):
+            return _auth_fail('BAD_ID', 'ID Telegram tidak valid.', 400)
+        if not re.fullmatch(r'[A-Za-z0-9_\-]{16,64}', dev):
+            return _auth_fail('BAD_DEVICE', 'Perangkat tidak dikenali, muat ulang aplikasi.', 400)
+        if not _rate_ok('otp_send_ip', 10, 3600):
+            return _auth_fail('RATE_LIMIT', 'Terlalu banyak permintaan dari jaringan ini. Coba lagi nanti.', 429)
+        if is_user_banned(chat_id):
+            return _auth_fail('BANNED', 'Akun kamu diblokir. Hubungi admin.', 403)
+        if not _user_registered(chat_id):
+            return _auth_fail('NOT_REGISTERED', 'ID belum terdaftar. Buka @Pakel_Mlbb_Store_bot lalu tekan /start dulu.', 403)
+        ip = _client_ip()
+        ua = request.headers.get('User-Agent', '')[:200]
+        act = _active_session(chat_id)
+        if purpose == 'login' and act and not hmac.compare_digest(act['dev'], dev):
+            _notify_device_blocked(chat_id, ip, ua)
+            return _auth_fail('DEVICE_LOCKED', _LOCK_MSG, 409, device=act['ua'])
+        if purpose == 'logout' and not act:
+            return _auth_fail('NO_ACTIVE_DEVICE', 'Tidak ada perangkat lain yang sedang login. Kamu bisa langsung login.', 400)
+        now = time.time()
+        with _otp_lock:
+            rec = _otp.get(key)
+            if rec and now - rec['sent'] < OTP_RESEND:
+                wait = int(OTP_RESEND - (now - rec['sent'])) + 1
+                return _auth_fail('COOLDOWN', 'Tunggu ' + str(wait) + ' detik untuk kirim ulang kode.', 429,
+                                  retry_after=wait, expires_in=max(0, int(rec['exp'] - now)))
+            sends = [t for t in _otp_sends.get(chat_id, []) if now - t < 3600]
+            if len(sends) >= OTP_MAX_SEND_PER_HOUR:
+                return _auth_fail('RATE_LIMIT', 'Terlalu sering meminta kode. Coba lagi dalam 1 jam.', 429)
+            code, h = _gen_code(chat_id, key)
+            old = _otp.get(key)
+            _otp[key] = {'h': h, 'exp': now + OTP_TTL, 'sent': now, 'tries': 0, 'dev': dev}
+            sends.append(now)
+            _otp_sends[chat_id] = sends
+            if len(_otp) > 5000:
+                for k in [k for k, v in _otp.items() if v['exp'] < now]:
+                    _otp.pop(k, None)
+        geo = _geo_lookup(ip)
+        exp_txt = _wib_fmt(now + OTP_TTL)
+        if purpose == 'logout':
+            judul = "🚨 <b>KODE LOGOUT PERANGKAT LAIN</b>"
+            tujuan = "Kode ini dipakai untuk <b>mengeluarkan perangkat lain</b> dari akunmu di APK Pakel Store."
+        else:
+            judul = "🔐 <b>KODE LOGIN PAKEL STORE</b>"
+            tujuan = "Kode ini dipakai untuk <b>masuk (login)</b> ke APK Pakel Store."
+        text = (judul + "\n\n" + tujuan + "\n\n"
+                "Kode verifikasi kamu:\n<code>" + code + "</code>\n\n"
+                "⏳ Berlaku <b>5 menit</b> (sampai <b>" + _esc(exp_txt) + "</b>) dan hanya bisa dipakai <b>1 kali</b>.\n\n"
+                "📲 Permintaan login dari APK:\n"
+                "📱 Perangkat: " + _esc(_short_ua(ua)) + "\n"
+                "🌐 IP: <code>" + _esc(ip) + "</code>\n"
+                "📍 Lokasi (perkiraan): " + _esc(geo) + "\n"
+                "🕐 " + _esc(_wib_now()) + "\n\n"
+                "⚠️ <b>JANGAN bagikan kode ini ke siapa pun</b>, termasuk admin. Admin tidak pernah meminta kode.\n"
+                "Bukan kamu yang minta? Abaikan pesan ini, akunmu tetap aman.")
+        if not send_message_to_telegram(chat_id, text):
+            with _otp_lock:
+                if _otp.get(key, {}).get('h') == h:
+                    if old:
+                        _otp[key] = old
+                    else:
+                        _otp.pop(key, None)
+                    if _otp_sends.get(chat_id):
+                        _otp_sends[chat_id].pop()
+            return _auth_fail('SEND_FAILED', 'Gagal mengirim kode ke Telegram. Pastikan kamu sudah /start bot dan tidak memblokirnya.', 502)
+        chat = _tg_get_chat(chat_id)
+        return jsonify({"status": "OK", "message": "Kode dikirim ke Telegram kamu.", "expires_in": OTP_TTL,
+                        "cooldown": OTP_RESEND, "nama": _tg_name(chat)})
+    except Exception as e:
+        print('[API] send-code error: ' + str(e))
+        return _auth_fail('SERVER', 'Terjadi kesalahan server, coba lagi.', 500)
+
+
+@app.route('/api/auth/verify', methods=['POST'])
+def api_auth_verify():
+    try:
+        data = _get_json()
+        chat_id = str(data.get('chat_id', '')).strip()
+        dev = str(data.get('device_id', '')).strip()
+        code = str(data.get('code', '')).strip()
+        purpose = str(data.get('purpose', 'login')).strip().lower()
+        if purpose not in ('login', 'logout'):
+            return _auth_fail('BAD_PURPOSE', 'Tujuan kode tidak valid.', 400)
+        key = chat_id + ':' + purpose
+        if not re.fullmatch(r'\d{8,15}', chat_id) or not re.fullmatch(r'[A-Za-z0-9_\-]{16,64}', dev):
+            return _auth_fail('BAD_ID', 'Data login tidak valid.', 400)
+        if not re.fullmatch(r'\d{6}', code):
+            return _auth_fail('BAD_CODE', 'Kode harus 6 digit angka.', 400)
+        if not _rate_ok('otp_verify_ip', 20, 600):
+            return _auth_fail('RATE_LIMIT', 'Terlalu banyak percobaan. Coba lagi beberapa menit lagi.', 429)
+        now = time.time()
+        with _otp_lock:
+            tries = [t for t in _otp_verify.get(chat_id, []) if now - t < 3600]
+            if len(tries) >= 15:
+                return _auth_fail('RATE_LIMIT', 'Terlalu banyak percobaan untuk akun ini. Coba lagi 1 jam lagi.', 429)
+            tries.append(now)
+            _otp_verify[chat_id] = tries
+            if len(_otp_verify) > 5000:
+                _otp_verify.clear()
+            rec = _otp.get(key)
+            if not rec or now > rec['exp']:
+                _otp.pop(key, None)
+                return _auth_fail('CODE_EXPIRED', 'Kode sudah tidak berfungsi. Silakan kirim ulang kode.', 400)
+            if not hmac.compare_digest(rec['dev'], dev):
+                return _auth_fail('CODE_EXPIRED', 'Kode ini diminta dari perangkat lain. Kirim ulang kode dari perangkat ini.', 400)
+            if not hmac.compare_digest(rec['h'], _otp_hash(key, code)):
+                rec['tries'] += 1
+                if rec['tries'] >= OTP_MAX_TRIES:
+                    _otp.pop(key, None)
+                    return _auth_fail('CODE_EXPIRED', 'Terlalu banyak kode salah. Silakan kirim ulang kode.', 400)
+                return _auth_fail('CODE_WRONG', 'Mohon maaf kode salah, silahkan coba lagi.', 400,
+                                  remaining=OTP_MAX_TRIES - rec['tries'])
+            _otp.pop(key, None)   # sekali pakai: langsung hangus
+        if purpose == 'logout':
+            removed = _kick_sessions(chat_id)
+            threading.Thread(target=send_message_to_telegram, args=(chat_id, "🚪 <b>PERANGKAT LAIN DIKELUARKAN</b>\n\nSemua perangkat yang login ke akunmu di APK sudah dikeluarkan (" + str(removed) + " sesi). Sekarang kamu bisa login di perangkat baru.\n🕐 " + _esc(_wib_now())), daemon=True).start()
+            return jsonify({"status": "OK", "message": "Perangkat lain berhasil dikeluarkan.", "removed": removed})
+        if is_user_banned(chat_id):
+            return _auth_fail('BANNED', 'Akun kamu diblokir. Hubungi admin.', 403)
+        ip = _client_ip()
+        ua = request.headers.get('User-Agent', '')[:200]
+        with sessions_lock:
+            rows = _sess_load()
+            t_now = int(now)
+            act = None
+            for r in rows:
+                if r['chat'] == chat_id and t_now - r['last'] < SESSION_TTL:
+                    act = r
+            if act and not hmac.compare_digest(act['dev'], dev):
+                _auth_locked = True
+            else:
+                _auth_locked = False
+            if not _auth_locked:
+                token = secrets.token_urlsafe(32)
+                geo = _geo_cache.get(ip, (0, 'Tidak diketahui'))[1]
+                keep = [r for r in rows if r['chat'] != chat_id and t_now - r['last'] < SESSION_TTL]
+                keep.append({'chat': chat_id, 'th': _tok_hash(token), 'dev': dev, 'created': t_now, 'last': t_now,
+                             'ip': _clean_field(ip, 45), 'country': _clean_field(geo, 60), 'ua': _clean_field(_short_ua(ua), 60)})
+                _sess_save(keep)
+        if _auth_locked:
+            _notify_device_blocked(chat_id, ip, ua)
+            return _auth_fail('DEVICE_LOCKED', _LOCK_MSG, 409)
+        threading.Thread(target=_notify_login_ok, args=(chat_id, ip, ua), daemon=True).start()
+        chat = _tg_get_chat(chat_id)
+        return jsonify({"status": "OK", "token": token, "chat_id": chat_id, "nama": _tg_name(chat)})
+    except Exception as e:
+        print('[API] verify error: ' + str(e))
+        return _auth_fail('SERVER', 'Terjadi kesalahan server, coba lagi.', 500)
+
+
+@app.route('/api/auth/check', methods=['GET'])
+@_user_auth
+def api_auth_check():
+    return jsonify({"status": "OK", "chat_id": g.session['chat'], "since": g.session['created']})
+
+
+@app.route('/api/auth/logout', methods=['POST'])
+def api_auth_logout():
+    try:
+        tok = request.headers.get('X-Session', '').strip()
+        if tok:
+            th = _tok_hash(tok)
+            with sessions_lock:
+                rows = _sess_load()
+                keep = [r for r in rows if not hmac.compare_digest(r['th'], th)]
+                if len(keep) != len(rows):
+                    _sess_save(keep)
+        return jsonify({"status": "OK"})
+    except Exception as e:
+        print('[API] logout error: ' + str(e))
+        return _auth_fail('SERVER', 'Gagal logout.', 500)
+
+
 def _get_json():
+
     """Body JSON aman: kalau kosong / bukan JSON / bukan object -> {} (bukan crash 500)."""
     data = request.get_json(silent=True)
     return data if isinstance(data, dict) else {}
@@ -1159,6 +1641,7 @@ def get_paket():
                     "flashsale_sisa": flashsale_sisa})
 
 @app.route('/api/order', methods=['POST'])
+@_user_auth
 def create_order():
     try:
         data = _get_json()
@@ -1359,6 +1842,7 @@ def create_order():
 
 
 @app.route('/api/upload-bukti', methods=['POST'])
+@_user_auth
 def upload_bukti():
     try:
         chat_id = str(request.form.get('chat_id', '')).strip()
@@ -1437,16 +1921,20 @@ def upload_bukti():
         return jsonify({"status": "ERROR", "message": "Gagal upload bukti, coba lagi"}), 500
 
 @app.route('/api/cek-resi', methods=['GET'])
+@_user_auth
 def cek_resi():
     resi = request.args.get('resi', '').strip().upper()
     if not resi:
         return jsonify({"status": "ERROR", "message": "Resi tidak boleh kosong"}), 400
     order = get_order_by_resi(resi)
+    if order and order['chat_id'] != g.session['chat']:
+        order = None
     if order:
         return jsonify({"status": "OK", "order": order})
     return jsonify({"status": "ERROR", "message": "Resi tidak ditemukan"}), 404
 
 @app.route('/api/cek-pending', methods=['GET'])
+@_user_auth
 def cek_pending():
     chat_id = request.args.get('chat_id', '').strip()
     if not chat_id:
@@ -1466,6 +1954,7 @@ def cek_pending():
     return jsonify({"status": "OK", "pending": pending, "count": len(pending)})
 
 @app.route('/api/cancel-order', methods=['POST'])
+@_user_auth
 def cancel_order():
     try:
         data = _get_json()
@@ -1518,6 +2007,7 @@ def cancel_order():
         return jsonify({"status": "ERROR", "message": "Gagal membatalkan pesanan"}), 500
 
 @app.route('/api/cek-poin', methods=['GET'])
+@_user_auth
 def cek_poin():
     chat_id = request.args.get('chat_id', '').strip()
     if not chat_id:
@@ -1532,6 +2022,7 @@ def cek_poin():
     })
 
 @app.route('/api/riwayat', methods=['GET'])
+@_user_auth
 def api_riwayat():
     chat_id = request.args.get('chat_id', '').strip()
     if not chat_id:
@@ -1540,6 +2031,7 @@ def api_riwayat():
     return jsonify({"status": "OK", "orders": orders, "total": len(orders)})
 
 @app.route('/api/order/seen', methods=['POST'])
+@_user_auth
 def api_order_seen():
     """Tandai notifikasi ACC/TOLAK sebuah order sebagai SUDAH DILIHAT (disimpan di server).
     FIX: dulu status 'sudah dilihat' hanya di localStorage HP dan dihapus saat logout, jadi setiap
@@ -1569,6 +2061,7 @@ def api_leaderboard():
     return jsonify({"status": "OK", "leaderboard": lb})
 
 @app.route('/api/referral', methods=['GET'])
+@_user_auth
 def api_referral():
     chat_id = request.args.get('chat_id', '').strip()
     if not chat_id:
@@ -1583,6 +2076,7 @@ def api_referral():
     })
 
 @app.route('/api/referral/register', methods=['POST'])
+@_user_auth
 def api_referral_register():
     try:
         data = _get_json()
@@ -1590,6 +2084,8 @@ def api_referral_register():
         referred_id = str(data.get('referred_id', '')).strip()
         if not referrer_id or not referred_id:
             return jsonify({"status": "ERROR", "message": "Data tidak lengkap"}), 400
+        if referred_id != g.session['chat']:
+            return jsonify({"status": "ERROR", "message": "Referral hanya untuk akunmu sendiri"}), 403
         ok = register_referral(referrer_id, referred_id)
         if ok:
             return jsonify({"status": "OK", "message": "Referral berhasil didaftarkan"})
@@ -1599,6 +2095,7 @@ def api_referral_register():
         return jsonify({"status": "ERROR", "message": str(e)}), 500
 
 @app.route('/api/lucky-draw', methods=['GET'])
+@_user_auth
 def api_lucky_draw():
     chat_id = request.args.get('chat_id', '').strip()
     if not chat_id:
@@ -1614,6 +2111,7 @@ def api_lucky_draw():
     })
 
 @app.route('/api/lucky-draw/spin', methods=['POST'])
+@_user_auth
 def api_lucky_draw_spin():
     try:
         data = _get_json()
@@ -1663,6 +2161,7 @@ def api_lucky_draw_spin():
         return jsonify({"status": "ERROR", "message": str(e)}), 500
 
 @app.route('/api/redeem-voucher', methods=['POST'])
+@_user_auth
 def redeem_voucher():
     try:
         data = _get_json()
@@ -1739,6 +2238,7 @@ def cek_user():
         return jsonify({"status": "ERROR", "message": str(e)}), 500
 
 @app.route('/api/user-vouchers', methods=['GET'])
+@_user_auth
 def api_user_vouchers():
     chat_id = request.args.get('chat_id', '').strip()
     if not chat_id:
@@ -1801,6 +2301,7 @@ def api_recent_errors():
         return jsonify({"status": "ERROR", "message": str(e)}), 500
 
 @app.route('/api/inbox/clear', methods=['POST'])
+@_user_auth
 def api_inbox_clear():
     # Hapus inbox user tertentu (pakai lock yang sama dengan bot).
     try:
@@ -1822,6 +2323,7 @@ def api_inbox_clear():
 
 
 @app.route('/api/inbox', methods=['GET'])
+@_user_auth
 def api_inbox():
     """Ambil inbox user (max 50 terbaru)."""
     try:
@@ -2327,6 +2829,21 @@ def api_admin_reject_order():
     except Exception as e:
         print(f"[API] reject-order error: {e}")
         return jsonify({"status": "ERROR", "message": "Gagal menolak order"}), 500
+
+
+@app.route('/api/admin/kick-session', methods=['POST'])
+def api_admin_kick_session():
+    try:
+        if not _admin_verify_token(request):
+            return jsonify({"status": "UNAUTHORIZED"}), 401
+        uid = str(_get_json().get('chat_id', '')).strip()
+        if not re.fullmatch(r'\d{8,15}', uid):
+            return jsonify({"status": "ERROR", "message": "Chat ID tidak valid"}), 400
+        removed = _kick_sessions(uid)
+        return jsonify({"status": "OK", "chat_id": uid, "removed": removed})
+    except Exception as e:
+        print("[API] kick-session error: " + str(e))
+        return jsonify({"status": "ERROR", "message": "Gagal kick sesi"}), 500
 
 
 @app.route('/api/admin/stats', methods=['GET'])

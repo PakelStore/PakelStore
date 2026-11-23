@@ -162,6 +162,7 @@ from shared_locks import (
     orders_lock, points_lock, stocks_lock, referrals_lock, users_lock, user_voucher_lock,
     vouchers_lock as voucher_lock, coupons_lock as coupon_lock,
 )
+from shared_locks import sessions_lock
 import functools
 import html as _html
 
@@ -4160,6 +4161,10 @@ def callback_handler_master(call):
     if call.data and call.data.startswith(('cp_del_', 'cp_conf_', 'cp_cancel')):
         return handle_custom_paket_cb(call)
 
+    # ===== LOGOUT SEMUA PERANGKAT APK (tombol di notif login) =====
+    if call.data == 'apk_kick':
+        return handle_apk_kick_cb(call)
+
     # ===== EDIT PAKET (harga/poin) =====
     if call.data and call.data.startswith('cpk_'):
         return handle_custompaket_cb(call)
@@ -5407,6 +5412,49 @@ def handle_photo(message):
 # =====================================================================================
 #  COMMAND ADMIN KHUSUS APK
 # =====================================================================================
+
+def kick_apk_sessions(chat_id):
+    """Hapus semua sesi login APK milik chat_id (file sessions.txt dipakai bersama dengan apk_api.py)."""
+    path = os.path.join(DATA_DIR, "sessions.txt")
+    with sessions_lock:
+        with _safe_lock("sessions"):
+            if not os.path.exists(path):
+                return 0
+            with open(path, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+            keep = [ln for ln in lines if ln.split('|')[0] != str(chat_id)]
+            removed = len(lines) - len(keep)
+            if removed:
+                _write_lines_atomic(path, keep)
+            return removed
+
+
+@bot.message_handler(commands=['logoutapk'])
+def cmd_logoutapk(message):
+    if message.chat.type != 'private':
+        return
+    if is_spam_command(message.chat.id):
+        return
+    try:
+        n = kick_apk_sessions(message.chat.id)
+        if n:
+            bot.reply_to(message, "\u2705 <b>Berhasil!</b> " + str(n) + " perangkat dikeluarkan dari akunmu di APK Pakel Store.\n\nSekarang kamu bisa login di perangkat baru.", parse_mode="HTML")
+        else:
+            bot.reply_to(message, "\u2139\ufe0f Tidak ada perangkat yang sedang login ke akunmu di APK.")
+    except Exception as e:
+        log_error("cmd_logoutapk", e)
+        bot.reply_to(message, "\u274c Gagal logout perangkat, coba lagi.")
+
+
+def handle_apk_kick_cb(call):
+    try:
+        n = kick_apk_sessions(call.from_user.id)
+        bot.answer_callback_query(call.id, text=("Semua perangkat dikeluarkan (" + str(n) + ")") if n else "Tidak ada perangkat aktif", show_alert=True)
+        if n:
+            bot.send_message(call.from_user.id, "\U0001F6AA Semua perangkat dikeluarkan dari akunmu di APK. Kalau kamu merasa akunmu dipakai orang lain, jangan bagikan kode verifikasi ke siapa pun.")
+    except Exception as e:
+        log_error("handle_apk_kick_cb", e)
+
 
 @bot.message_handler(commands=['apkorder'])
 def cmd_apk_order(message):
