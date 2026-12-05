@@ -19,21 +19,6 @@ body { background: radial-gradient(circle at 20% 0%, rgba(139, 92, 246, 0.15) 0%
 .splash-sub { font-size: 11px; letter-spacing: 5px; color: #6B7280; margin-bottom: 40px; font-weight: 600; }
 .splash-loader { width: 50px; height: 50px; border: 3px solid rgba(139,92,246,0.2); border-top-color: #8B5CF6; border-right-color: #06B6D4; border-radius: 50%; animation: spin 0.9s linear infinite; margin-bottom: 22px; }
 .splash-status { font-family: 'Courier New', monospace; font-size: 12px; color: #8B5CF6; letter-spacing: 1px; animation: blink 1.5s infinite; text-align: center; }
-#hackerLoad { position: fixed; inset: 0; z-index: 9998; background: #000; display: none; flex-direction: column; overflow: hidden; }
-#hackerLoad.show { display: flex; }
-#matrixCanvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0.35; }
-.hacker-content { position: relative; z-index: 2; padding: 40px 20px; display: flex; flex-direction: column; justify-content: center; align-items: center; min-height: 100vh; width: 100%; }
-.hacker-logo { font-size: 60px; margin-bottom: 20px; filter: drop-shadow(0 0 20px #06B6D4); animation: floatY 2s infinite ease-in-out; }
-.hacker-title { font-family: 'Courier New', monospace; font-size: 16px; font-weight: 900; color: #06B6D4; letter-spacing: 3px; margin-bottom: 30px; text-shadow: 0 0 15px rgba(6,182,212,0.8); animation: blink 1s infinite; }
-.hacker-terminal { font-family: 'Courier New', monospace; font-size: 11px; line-height: 1.9; color: #10B981; width: 100%; max-width: 380px; min-height: 220px; text-align: left; text-shadow: 0 0 6px rgba(16,185,129,0.6); }
-.hacker-line { opacity: 0; animation: hackerLineIn 0.3s forwards; }
-.hacker-line.ok { color: #10B981; }
-.hacker-line.warn { color: #FBBF24; }
-.hacker-line.hack { color: #EF4444; }
-.hacker-line.success { color: #06B6D4; font-weight: 900; }
-.hacker-progress { width: 100%; max-width: 380px; height: 8px; background: rgba(16,185,129,0.15); border: 1px solid rgba(16,185,129,0.4); border-radius: 4px; margin-top: 24px; overflow: hidden; }
-.hacker-progress-bar { height: 100%; width: 0%; background: linear-gradient(90deg, #10B981, #06B6D4); box-shadow: 0 0 15px rgba(6,182,212,0.8); transition: width 0.3s ease; }
-.hacker-status { font-family: 'Courier New', monospace; font-size: 12px; color: #FBBF24; margin-top: 14px; letter-spacing: 1px; text-shadow: 0 0 10px rgba(251,191,36,0.6); text-align: center; }
 #offline { position: fixed; inset: 0; z-index: 99999; background: linear-gradient(135deg,#0A0E1A 0%,#1A0F1A 100%); display: none; align-items: center; justify-content: center; flex-direction: column; padding: 30px; text-align: center; }
 #offline.show { display: flex; }
 .offline-icon { width: 110px; height: 110px; margin-bottom: 26px; color: #EF4444; animation: pulseWarn 2s infinite; filter: drop-shadow(0 0 25px rgba(239,68,68,0.7)); }
@@ -280,6 +265,43 @@ body { background: radial-gradient(circle at 20% 0%, rgba(139, 92, 246, 0.15) 0%
 }
 @keyframes hackerLineIn { from { opacity: 0; transform: translateX(-10px); } to { opacity: 1; transform: translateX(0); } }
 @keyframes liveTickerIn { from { transform: translate(-50%, -20px); opacity: 0; } to { transform: translate(-50%, 0); opacity: 1; } }
+
+/* PAKELSTORE royal-blue / gold splash */
+#splash {
+  background: radial-gradient(ellipse at 50% 38%, #123d69 0%, #071b36 48%, #020916 100%);
+  overflow: hidden; gap: 0;
+}
+.store-splash-particles {
+  position:absolute; inset:0; pointer-events:none; opacity:.55;
+  background-image:
+    radial-gradient(circle,rgba(255,220,130,.95) 0 1px,transparent 2px),
+    radial-gradient(circle,rgba(99,190,255,.8) 0 1px,transparent 2px);
+  background-size: 83px 97px, 131px 151px;
+  background-position: 0 0, 38px 55px;
+  animation: storeParticles 8s linear infinite;
+}
+@keyframes storeParticles { from { transform:translateY(0); } to { transform:translateY(-90px); } }
+.store-server-tag { position:absolute; top:calc(18px + env(safe-area-inset-top)); right:18px; color:#f8d98b; font:700 10px Arial,sans-serif; letter-spacing:1px; border:1px solid #9e7a37; border-radius:20px; padding:7px 10px; background:rgba(5,18,36,.7); }
+.store-emblem { position:relative; width:148px; height:132px; display:flex; align-items:center; justify-content:center; margin-bottom:22px; filter:drop-shadow(0 0 24px rgba(245,195,91,.42)); animation:storeEmblemFloat 2.6s ease-in-out infinite; }
+.store-shield { width:86px; height:100px; display:grid; place-items:center; color:#fff0bd; font-size:66px; background:linear-gradient(145deg,#fff0bd,#c58b2c 48%,#704719); clip-path:polygon(50% 0,92% 15%,86% 70%,50% 100%,14% 70%,8% 15%); text-shadow:0 3px 12px #51330c; }
+.store-wing { position:absolute; top:35px; color:#f4d38a; font-size:45px; text-shadow:0 0 14px #e8b85b; }
+.store-wing-left { left:0; transform:scaleX(1.25) rotate(-18deg); }
+.store-wing-right { right:0; transform:scaleX(-1.25) rotate(-18deg); }
+@keyframes storeEmblemFloat { 50% { transform:translateY(-7px); } }
+.store-splash-title { color:#ffe5a2; font:900 30px Arial,sans-serif; letter-spacing:4px; text-shadow:0 2px 0 #6b4919,0 0 22px rgba(246,197,93,.45); }
+.store-splash-sub { color:#d7e7f8; font:700 10px Arial,sans-serif; letter-spacing:3px; margin-top:10px; }
+.store-splash-status { color:#e7c77f; font:12px Arial,sans-serif; margin-top:38px; min-height:18px; letter-spacing:.5px; }
+.store-loading-track { position:relative; width:min(78vw,340px); height:8px; margin-top:15px; border:1px solid #a77d36; border-radius:20px; background:#07172a; overflow:visible; box-shadow:0 0 16px rgba(218,170,80,.18); }
+.store-loading-fill { height:100%; width:0; border-radius:20px; background:linear-gradient(90deg,#9b6a22,#ffe6a0,#d6a343); box-shadow:0 0 16px #ffd778; transition:width .08s linear; }
+.store-loading-glow { position:absolute; top:-4px; left:0; height:14px; width:14px; border-radius:50%; background:#fff5cf; box-shadow:0 0 14px 5px #e9b64e; transform:translateX(-50%); }
+.store-loading-meta { display:flex; justify-content:space-between; width:min(78vw,340px); margin-top:12px; color:#a9c1dc; font:700 9px Arial,sans-serif; letter-spacing:1px; }
+#storeLoadingPercent { color:#ffe3a0; font-size:12px; }
+.store-tips { position:absolute; bottom:calc(24px + env(safe-area-inset-bottom)); display:flex; flex-direction:column; gap:7px; color:#a9c1dc; font:11px Arial,sans-serif; text-align:center; padding:0 20px; }
+.store-tips b { color:#e7c77f; letter-spacing:2px; font-size:9px; }
+
+
+html.low-data-mode img { content-visibility:auto; }
+html.low-data-mode *, html.low-data-mode *::before, html.low-data-mode *::after { scroll-behavior:auto !important; animation-duration:.01ms !important; animation-iteration-count:1 !important; }
 </style>
 
 <style id="autoid-style">
@@ -651,45 +673,33 @@ body.light-mode .admin-graph { background: rgba(139,92,246,0.05); }
 
 </style>
 
-<style id="patch-style">
-.toast:not(.hide){animation:toastInSlide .4s ease}
-.toast.restock:not(.hide){animation:toastInSlide .4s ease,pulseStatus 1.2s infinite .5s}
-#antiScamBanner.show{animation:toastInSlide .5s ease}
-#modalInput{z-index:1000002}
-.login-code-input{text-align:center;font-size:24px;letter-spacing:10px;font-weight:900}
-.login-timers{display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-size:11.5px;color:#9CA3AF}
-.login-timers b{color:#FBBF24;font-family:'Courier New',monospace}
-.login-lock-box{background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.45);border-radius:12px;padding:14px;margin-bottom:14px;color:#FCA5A5}
-</style>
 </head><body>
 <div id="antiScamBanner">
     <div class="asb-icon">🛡️</div>
     <div class="asb-text"><b>PAKEL MLBBSTORE 100% AMAN.</b> Kami <b>TIDAK PERNAH</b> minta password/OTP/data pribadi. Waspada penipu yang mengaku dari kami!</div>
 </div>
-<div id="splash">
-    <div class="splash-logo"><div class="splash-logo-icon">🎮</div></div>
-    <div class="splash-title">PAKEL MLBBSTORE</div>
-    <div class="splash-sub">OFFICIAL PREMIUM STORE</div>
-    <div class="splash-loader"></div>
-    <div class="splash-status" id="splashStatus">🛡️ Establishing secure connection...</div>
-</div>
-<div id="hackerLoad">
-    <canvas id="matrixCanvas"></canvas>
-    <div class="hacker-content">
-        <div class="hacker-logo">🛡️</div>
-        <div class="hacker-title">PAKEL VIP ACCESS</div>
-        <div class="hacker-terminal" id="hackerTerminal"></div>
-        <div class="hacker-progress"><div class="hacker-progress-bar" id="hackerBar"></div></div>
-        <div class="hacker-status" id="hackerStatus">Initializing...</div>
+<div id="splash" aria-label="PAKELSTORE loading">
+    <div class="store-splash-particles" aria-hidden="true"></div>
+    <div class="store-server-tag">Server: ID-VIP</div>
+    <div class="store-emblem" aria-hidden="true">
+        <div class="store-wing store-wing-left">✦</div>
+        <div class="store-shield">♢</div>
+        <div class="store-wing store-wing-right">✦</div>
     </div>
+    <div class="store-splash-title">PAKELSTORE</div>
+    <div class="store-splash-sub">OFFICIAL MLBB VIP STORE</div>
+    <div class="store-splash-status" id="splashStatus">Menyiapkan katalog VIP...</div>
+    <div class="store-loading-track"><div class="store-loading-fill" id="storeLoadingFill"></div><span class="store-loading-glow"></span></div>
+    <div class="store-loading-meta"><span id="storeLoadingPercent">0%</span><span>SECURE STORE CONNECTION</span></div>
+    <div class="store-tips"><b>STORE TIPS</b><span id="storeTip">Jangan pernah membagikan password atau kode OTP.</span></div>
 </div>
 <div id="offline">
     <svg class="offline-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 1l22 22M16.72 11.06A10.94 10.94 0 0 1 19 12.55M5 12.55a10.94 10.94 0 0 1 5.17-2.39M10.71 5.05A16 16 0 0 1 22.58 9M1.42 9a15.91 15.91 0 0 1 4.7-2.88M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/></svg>
     <div class="offline-title">⚠️ KONEKSI TERPUTUS</div>
-    <div class="offline-text">Aktifkan <b>WiFi</b> atau <b>Data Seluler</b><br>untuk mengakses <b>Pakel MlbbStore</b></div>
+    <div class="offline-text">Tarik <b>bar notifikasi HP dari bagian atas layar</b>, lalu aktifkan Wi-Fi atau Data Seluler. PAKELSTORE akan mencoba tersambung kembali otomatis.</div>
     <div class="offline-buttons">
-        <button class="btn-offline btn-retry" onclick="location.reload()">🔄 COBA LAGI</button>
-        <button class="btn-offline btn-settings" onclick="openNetworkSettings()">⚙️ SETTINGS</button>
+        <button class="btn-offline btn-retry" onclick="location.reload()">🔄 COBA SAMBUNGKAN</button>
+        <button class="btn-offline btn-settings" onclick="openNetworkSettings()">📶 PANDUAN KONEKSI</button>
     </div>
     <div class="offline-status"><span class="status-dot"></span><span>Menunggu koneksi...</span></div>
 </div>
@@ -936,7 +946,7 @@ body.light-mode .admin-graph { background: rgba(139,92,246,0.05); }
 <div id="page-referral" class="page">
     <div class="section-title">🎯 REFERRAL — AJAK TEMAN DAPAT POIN</div>
     <div class="paket-card" style="cursor:default;">
-        <div class="paket-desc" style="margin-top:0; margin-bottom:16px;">Ajak teman pakai link referral lu. Tiap teman belanja sukses → lu dapet bonus poin gacha (1-3 poin)!</div>
+        <div class="paket-desc" style="margin-top:0; margin-bottom:16px;">Ajak teman pakai link referral lu. Tiap teman belanja sukses → lu dapet bonus poin gacha (2-5 poin)!</div>
         <div class="form-group"><label class="form-label">🆔 CHAT ID TELEGRAM</label><input type="text" class="form-input" id="refChatId" placeholder="Contoh: 8772023108" maxlength="20" inputmode="numeric"></div>
 <div id="refChatStatus" style="margin-top:6px;"></div>
         <button class="btn-submit" id="btnLoadReferral" onclick="loadReferral()">🎯 LIHAT REFERRAL SAYA</button>
@@ -1015,42 +1025,24 @@ body.light-mode .admin-graph { background: rgba(139,92,246,0.05); }
         <div style="text-align:center;padding:20px 0;">
             <div style="font-size:70px;margin-bottom:12px;animation:pulseGlow 2s infinite;">🔐</div>
             <div class="modal-title" style="text-align:center;font-size:20px;margin-bottom:6px;">LOGIN PAKEL STORE</div>
-            <div style="font-size:11px;color:#A78BFA;letter-spacing:2px;font-weight:800;">ID TELEGRAM + KODE VERIFIKASI</div>
+            <div style="font-size:11px;color:#A78BFA;letter-spacing:2px;font-weight:800;">MASUK PAKE ID TELEGRAM</div>
         </div>
         <div class="modal-desc" style="text-align:center;">
             <b>📌 CARA LOGIN:</b><br><br>
-            1. Chat bot <b>@Pakel_Mlbb_Store_bot</b> lalu ketik <b>/start</b><br>
-            2. Buka <b>Profil</b> → copy <b>ID Telegram</b>, tempel di bawah<br>
-            3. Nama akunmu muncul → tekan <b>Kirim Kode</b><br>
-            4. Bot mengirim <b>kode 6 digit</b> (berlaku 5 menit, sekali pakai)<br>
-            5. Masukkan kode → centang hijau → masuk<br><br>
-            <b style="color:#FFCC00;">⚠️ 1 akun hanya bisa aktif di 1 perangkat</b>
+            1. Buka <b>Telegram</b><br>
+            2. Chat bot <b>@Pakel_Mlbb_Store_bot</b><br>
+            3. Ketik <b>/start</b><br>
+            4. Buka <b>Profil</b> → Copy <b>ID Telegram</b><br>
+            5. Paste ID di bawah ini<br><br>
+            <b style="color:#FFCC00;">⚠️ WAJIB START BOT DULU!</b>
         </div>
         <div class="form-group" style="margin-bottom:14px;">
             <label class="form-label">🆔 ID TELEGRAM ANDA</label>
-            <input type="text" class="form-input" id="inputLoginID" placeholder="Contoh: 8772023108" maxlength="15" inputmode="numeric" autocomplete="off">
-            <div id="loginStatus" style="margin-top:8px;font-size:11.5px;"></div>
+            <input type="text" class="form-input" id="inputLoginID" placeholder="Contoh: 8772023108" maxlength="15" inputmode="numeric">
+            <div id="loginStatus" style="margin-top:8px;font-size:11px;"></div>
         </div>
-        <div id="loginStepSend" style="display:none;margin-bottom:14px;">
-            <button class="btn-modal-primary" id="btnSendCode" style="width:100%;" onclick="sendLoginCode('login')">📨 KIRIM KODE VERIFIKASI</button>
-        </div>
-        <div id="loginLockBox" class="login-lock-box" style="display:none;">
-            <div id="loginLockText" style="font-size:12.5px;line-height:1.6;margin-bottom:12px;"></div>
-            <button class="btn-modal-primary" id="btnSendLogoutCode" style="width:100%;background:linear-gradient(135deg,#EF4444,#F59E0B);" onclick="sendLoginCode('logout')">📨 KIRIM KODE LOGOUT</button>
-        </div>
-        <div id="loginStepCode" style="display:none;margin-bottom:14px;">
-            <div class="modal-desc" id="loginCodeInfo" style="margin-bottom:12px;"></div>
-            <label class="form-label">🔑 KODE VERIFIKASI 6 DIGIT</label>
-            <input type="text" class="form-input login-code-input" id="inputLoginCode" placeholder="••••••" maxlength="6" inputmode="numeric" autocomplete="one-time-code">
-            <div id="loginCodeStatus" style="margin-top:8px;font-size:12px;min-height:16px;"></div>
-            <div class="login-timers">
-                <span>⏳ Kode berlaku: <b id="loginExpire">05:00</b></span>
-                <button type="button" class="btn-copy" id="btnResendCode" style="margin-left:0;" onclick="sendLoginCode(_loginMode)" disabled>⏳ Kirim ulang</button>
-            </div>
-        </div>
-        <div id="loginOkMark" style="display:none;text-align:center;margin-bottom:14px;"><div class="upload-check" style="margin:0 auto;">✓</div></div>
         <div class="modal-actions">
-            <button class="btn-modal-primary" id="btnSubmitLogin" style="display:none;" disabled onclick="submitLoginAPK()">🚀 MASUK PAKEL STORE</button>
+            <button class="btn-modal-primary" id="btnSubmitLogin" onclick="submitLoginAPK()">🚀 MASUK PAKEL STORE</button>
             <button class="btn-modal-secondary" onclick="openTelegram('Pakel_Mlbb_Store_bot')">📱 BUKA BOT TELEGRAM</button>
         </div>
     </div>
@@ -1155,7 +1147,7 @@ function checkAutoLoginAPK() {
             localStorage.removeItem('chat_id');
             localStorage.removeItem('pakel_welcome_shown');
             localStorage.removeItem('pakel_session_start');
-        } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
         savedID = null;
         sessionTs = null;
         safeSetStorage('pakel_login_version', installedVer);
@@ -1168,23 +1160,10 @@ function checkAutoLoginAPK() {
             localStorage.removeItem('chat_id_apk');
             localStorage.removeItem('chat_id');
             localStorage.removeItem('pakel_welcome_shown');
-        } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
         savedID = null;
     }
     
-    // ═══ CHECK 2b: tanpa token sesi server -> wajib login ulang (OTP)
-    if (savedID && !safeGetStorage('pakel_session_token')) {
-        console.log('[AUTH] token sesi tidak ada -> FORCE LOGIN');
-        try {
-            localStorage.removeItem('chat_id_apk');
-            localStorage.removeItem('chat_id');
-            localStorage.removeItem('pakel_welcome_shown');
-            localStorage.removeItem('pakel_session_start');
-        } catch(e) { console.warn('[AUTH] clear gagal', e); }
-        savedID = null;
-        sessionTs = null;
-    }
-
     // ═══ CHECK 3: Session expiry 7 hari
     var SESSION_MAX_AGE = 7 * 24 * 60 * 60 * 1000;  // 7 hari
     var now = Date.now();
@@ -1212,15 +1191,14 @@ function checkAutoLoginAPK() {
         // Auto-login
         safeSetStorage('chat_id', savedID);
         console.log('[AUTH] ✅ AUTO-LOGIN: ' + savedID);
-        setTimeout(_verifySessionBackground, 1500);
         // Refresh session timestamp
-        try { localStorage.setItem('pakel_session_start', String(now)); } catch(e) { console.warn('[catch]', e); }
+        try { localStorage.setItem('pakel_session_start', String(now)); } catch(e) {}
         // FIX v2.0: Toast welcome-back + sound khusus untuk returning user
         setTimeout(function() {
             var namaUser = safeGetStorage('user_name') || 'Player';
             try {
                 if (typeof showToast === 'function') {
-                    showToast('👋 Selamat datang kembali, <b>' + escapeHtml(namaUser) + '</b>!', 'welcome-back', 3500);
+                    showToast('👋 Halo, <b>' + escapeHtml(namaUser) + '</b>!<br>Selamat datang kembali 🎮', 'welcome-back', 3500);
                 }
             } catch(e) { console.warn('[welcome-back]', e); }
         }, 2200);
@@ -1238,7 +1216,7 @@ function checkAutoLoginAPK() {
         localStorage.removeItem('chat_id');
         localStorage.removeItem('pakel_welcome_shown');
         localStorage.removeItem('pakel_session_start');
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
     
     // Sembunyikan welcome kalau muncul duluan
     setTimeout(function() {
@@ -1258,15 +1236,14 @@ function checkAutoLoginAPK() {
         var m = document.getElementById('modalLoginAPK');
         if (!m) return;
         m.classList.add('show');
-        try { var _off = document.getElementById('offline'); if (_off) _off.classList.remove('show'); } catch(e) { console.warn('[catch]', e); }
+        try { var _off = document.getElementById('offline'); if (_off) _off.classList.remove('show'); } catch(e) {}
         console.log('[AUTH] Login modal SHOW');
-        try { _loginResetSteps(true); } catch(e) { console.warn('[AUTH] reset login UI gagal', e); }
         var status = document.getElementById('loginStatus');
         if (status) status.innerHTML = '';
         var inp = document.getElementById('inputLoginID');
         if (inp) {
             inp.value = '';
-            setTimeout(function() { try { inp.focus(); } catch(e) { console.warn('[catch]', e); } }, 600);
+            setTimeout(function() { try { inp.focus(); } catch(e) {} }, 600);
         }
     };
     var _p1_waitThenShow = function(tries) {
@@ -1282,363 +1259,117 @@ function checkAutoLoginAPK() {
     return false;
 }
 
-/* ===== LOGIN OTP 6 DIGIT + KUNCI 1 PERANGKAT ===== */
-var _loginMode = 'login';
-var _loginExpireAt = 0;
-var _loginResendAt = 0;
-var _loginTimer = null;
-var _loginBusy = false;
-var _loginIdTimer = null;
-var _sessInvalidBusy = false;
-
-function _el(id) { return document.getElementById(id); }
-
-function getDeviceId() {
-    var d = safeGetStorage('pakel_device_id');
-    if (d && /^[A-Za-z0-9_\-]{16,64}$/.test(d)) return d;
-    var a = '';
-    try {
-        var u = new Uint8Array(16);
-        crypto.getRandomValues(u);
-        a = Array.prototype.map.call(u, function(b) { return ('0' + b.toString(16)).slice(-2); }).join('');
-    } catch (e) {
-        console.warn('[device] crypto tidak tersedia, pakai fallback', e);
-        for (var i = 0; i < 32; i++) a += Math.floor(Math.random() * 16).toString(16);
+function submitLoginAPK() {
+    var input = document.getElementById('inputLoginID');
+    var status = document.getElementById('loginStatus');
+    var btn = document.getElementById('btnSubmitLogin');
+    var id = (input.value || '').trim();
+    
+    if (!isValidTelegramId(id)) {
+        if (status) status.innerHTML = '<span style="color:#EF4444;">❌ ID tidak valid (min 8 digit angka)</span>';
+        sError();
+        return;
     }
-    safeSetStorage('pakel_device_id', a);
-    return a;
-}
-
-function _authHeaders() {
-    var h = { 'X-Device': getDeviceId() };
-    var t = safeGetStorage('pakel_session_token');
-    if (t) h['X-Session'] = t;
-    return h;
-}
-
-function _clearLocalLogin() {
-    try {
-        ['chat_id_apk', 'chat_id', 'pakel_session_start', 'pakel_welcome_shown', 'pakel_session_token', 'user_name'].forEach(function(k) { localStorage.removeItem(k); });
-    } catch (e) { console.warn('[auth] gagal hapus data login', e); }
-}
-
-function _msgHtml(color, text) { return '<span style="color:' + color + ';">' + text + '</span>'; }
-
-function _loginResetSteps(clearAll) {
-    if (_loginTimer) { clearInterval(_loginTimer); _loginTimer = null; }
-    _loginMode = 'login';
-    _loginExpireAt = 0;
-    _loginResendAt = 0;
-    var ids = ['loginStepSend', 'loginLockBox', 'loginStepCode', 'loginOkMark'];
-    ids.forEach(function(i) { var e = _el(i); if (e) e.style.display = 'none'; });
-    var btn = _el('btnSubmitLogin');
-    if (btn) { btn.style.display = 'none'; btn.disabled = true; btn.textContent = '🚀 MASUK PAKEL STORE'; }
-    var ci = _el('inputLoginCode'); if (ci) ci.value = '';
-    var cs = _el('loginCodeStatus'); if (cs) cs.innerHTML = '';
-    if (clearAll) {
-        var ii = _el('inputLoginID'); if (ii) ii.value = '';
-        var st = _el('loginStatus'); if (st) st.innerHTML = '';
-    }
-}
-
-function openLoginModal() {
-    _loginResetSteps(true);
-    var m = _el('modalLoginAPK');
-    if (m) m.classList.add('show');
-}
-
-function handleSessionInvalid(msg) {
-    if (_sessInvalidBusy) return;
-    _sessInvalidBusy = true;
-    setTimeout(function() { _sessInvalidBusy = false; }, 3000);
-    console.warn('[auth] sesi tidak valid:', msg);
-    _clearLocalLogin();
-    showToast('🔐 ' + escapeHtml(msg || 'Sesi berakhir, silakan login ulang.'), 'warning', 6000);
-    openLoginModal();
-}
-
-async function _verifySessionBackground() {
-    try {
-        var r = await safeFetch(API_URL + '/api/auth/check', { method: 'GET' });
-        if (r && r.ok) console.log('[auth] sesi valid');
-    } catch (e) { console.warn('[auth] cek sesi gagal (jaringan), dilewati', e); }
-}
-
-function onLoginIdInput() {
-    clearTimeout(_loginIdTimer);
-    _loginResetSteps(false);
-    var id = (_el('inputLoginID').value || '').trim();
-    var st = _el('loginStatus');
-    if (!id) { st.innerHTML = ''; return; }
-    if (!/^\d+$/.test(id)) { st.innerHTML = _msgHtml('#EF4444', '❌ ID Telegram hanya berisi angka'); return; }
-    if (id.length < 8) { st.innerHTML = ''; return; }
-    if (!isValidTelegramId(id)) { st.innerHTML = _msgHtml('#EF4444', '❌ ID tidak valid (8-15 digit)'); return; }
-    st.innerHTML = _msgHtml('#FBBF24', '⏳ Mencari akun...');
-    _loginIdTimer = setTimeout(function() { _lookupLoginId(id, false); }, 500);
-}
-
-async function _lookupLoginId(id, force) {
-    if (force) { try { delete _verifyCache[id]; } catch (e) { console.warn(e); } }
-    var st = _el('loginStatus');
-    var res = await verifyTelegramId(id);
-    if (((_el('inputLoginID').value || '').trim()) !== id) return;
-    var recheck = ' <a href="#" onclick="_lookupLoginId(\'' + id + '\', true); return false;" style="color:#06B6D4;">🔄 Cek ulang</a>';
-    if (res && res.ok && res.found) {
-        st.innerHTML = _msgHtml('#10B981', '✅ Akun ditemukan: <b>' + escapeHtml(res.nama || 'User') + '</b>' + (res.username ? ' (@' + escapeHtml(res.username) + ')' : ''));
-        _el('loginStepSend').style.display = 'block';
-    } else if (res && res.found === false) {
-        st.innerHTML = _msgHtml('#EF4444', '❌ Akun tidak ditemukan. Buka @' + BOT_USERNAME + ', tekan /start, lalu coba lagi.') + recheck;
-    } else {
-        st.innerHTML = _msgHtml('#FBBF24', '⚠️ Tidak bisa mengecek akun, periksa koneksi internet.') + recheck;
-    }
-}
-
-function _fmtMmSs(sec) {
-    sec = Math.max(0, sec);
-    return String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
-}
-
-function _loginTick() {
-    var now = Date.now();
-    var expSec = Math.ceil((_loginExpireAt - now) / 1000);
-    var resSec = Math.ceil((_loginResendAt - now) / 1000);
-    var ex = _el('loginExpire');
-    var rb = _el('btnResendCode');
-    var sb = _el('btnSubmitLogin');
-    var ci = _el('inputLoginCode');
-    if (ex) ex.textContent = _fmtMmSs(expSec);
-    if (rb) {
-        if (resSec > 0) { rb.disabled = true; rb.textContent = '⏳ Kirim ulang (' + resSec + ')'; }
-        else { rb.disabled = false; rb.textContent = '📨 Kirim ulang kode'; }
-    }
-    if (expSec <= 0) {
-        var cs = _el('loginCodeStatus');
-        if (cs && !cs.getAttribute('data-expired')) {
-            cs.setAttribute('data-expired', '1');
-            cs.innerHTML = _msgHtml('#EF4444', '⌛ Kode sudah kedaluwarsa. Silakan kirim ulang kode.');
-        }
-        if (sb) sb.disabled = true;
-    } else if (sb && ci) {
-        sb.disabled = (ci.value || '').length !== 6;
-    }
-}
-
-function _showCodeStep(expSec, resendSec) {
-    _el('loginStepSend').style.display = 'none';
-    _el('loginLockBox').style.display = 'none';
-    _el('loginStepCode').style.display = 'block';
-    var sb = _el('btnSubmitLogin');
-    sb.style.display = 'block';
-    sb.disabled = true;
-    sb.textContent = (_loginMode === 'logout') ? '🚪 LOGOUT PERANGKAT LAIN' : '🚀 MASUK PAKEL STORE';
-    var info = _el('loginCodeInfo');
-    if (info) {
-        info.innerHTML = (_loginMode === 'logout')
-            ? '<b>🚨 Kode logout perangkat lain</b> sudah dikirim ke Telegram kamu lewat bot. Masukkan kode untuk mengeluarkan perangkat lama dari akunmu.'
-            : '<b>📨 Kode verifikasi</b> 6 digit sudah dikirim ke Telegram kamu lewat bot. Kode berlaku <b>5 menit</b> dan hanya bisa dipakai <b>1 kali</b>. Jangan bagikan ke siapa pun.';
-    }
-    var cs = _el('loginCodeStatus');
-    cs.removeAttribute('data-expired');
-    cs.innerHTML = '';
-    var ci = _el('inputLoginCode');
-    ci.value = '';
-    _loginExpireAt = Date.now() + (expSec * 1000);
-    _loginResendAt = Date.now() + (resendSec * 1000);
-    if (_loginTimer) clearInterval(_loginTimer);
-    _loginTick();
-    _loginTimer = setInterval(_loginTick, 1000);
-    setTimeout(function() { try { ci.focus(); } catch (e) { console.warn(e); } }, 200);
-}
-
-function _showLockBox(device, msg) {
-    _el('loginStepSend').style.display = 'none';
-    _el('loginStepCode').style.display = 'none';
-    _el('btnSubmitLogin').style.display = 'none';
-    var box = _el('loginLockBox');
-    box.style.display = 'block';
-    _el('loginLockText').innerHTML = '🔒 Akun ini telah aktif di perangkat <b>' + escapeHtml(device || 'lain') + '</b>.<br>Apakah ingin logout perangkat tersebut?';
-    soundWarning();
-}
-
-async function sendLoginCode(purpose) {
-    if (_loginBusy) return;
-    var id = (_el('inputLoginID').value || '').trim();
-    if (!isValidTelegramId(id)) { showToast('❌ ID Telegram tidak valid', 'error', 3000); return; }
-    purpose = purpose || 'login';
-    _loginBusy = true;
-    var b1 = _el('btnSendCode'), b2 = _el('btnSendLogoutCode'), rb = _el('btnResendCode');
-    [b1, b2].forEach(function(b) { if (b) { b.disabled = true; b.textContent = '⏳ Mengirim kode...'; } });
-    if (rb) rb.disabled = true;
-    var st = _el('loginStatus');
-    try {
-        var r = await safeFetch(API_URL + '/api/auth/send-code', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ chat_id: id, device_id: getDeviceId(), purpose: purpose }),
-            timeoutMs: 20000, skipAuthHandler: true
-        });
-        var j = await safeJson(r);
-        if (j && j.status === 'OK') {
-            _loginMode = purpose;
-            _showCodeStep(j.expires_in || 300, j.cooldown || 60);
-            showToast('📨 Kode terkirim ke Telegram kamu', 'success', 3500);
-        } else if (j && j.code === 'COOLDOWN') {
-            _loginMode = purpose;
-            _showCodeStep(j.expires_in || 0, j.retry_after || 60);
-            _el('loginCodeStatus').innerHTML = _msgHtml('#FBBF24', '⏳ ' + escapeHtml(j.message));
-        } else if (j && j.code === 'DEVICE_LOCKED') {
-            _showLockBox(j.device, j.message);
-        } else {
-            var m = (j && j.message) ? j.message : 'Gagal mengirim kode';
-            st.innerHTML = _msgHtml('#EF4444', '❌ ' + escapeHtml(m));
-            showToast('❌ ' + escapeHtml(m), 'error', 5000);
-            if (_el('loginStepCode').style.display === 'none') {
-                if (purpose === 'logout') _el('loginLockBox').style.display = 'block';
-                else _el('loginStepSend').style.display = 'block';
-            }
-        }
-    } catch (e) {
-        console.warn('[auth] send-code gagal', e);
-        st.innerHTML = _msgHtml('#EF4444', '❌ Koneksi bermasalah. Periksa internet lalu coba lagi.');
-        if (_el('loginStepCode').style.display === 'none') {
-            if (purpose === 'logout') _el('loginLockBox').style.display = 'block';
-            else _el('loginStepSend').style.display = 'block';
-        }
-    } finally {
-        _loginBusy = false;
-        if (b1) { b1.disabled = false; b1.textContent = '📨 KIRIM KODE VERIFIKASI'; }
-        if (b2) { b2.disabled = false; b2.textContent = '📨 KIRIM KODE LOGOUT'; }
-    }
-}
-
-function onLoginCodeInput() {
-    var ci = _el('inputLoginCode');
-    var v = (ci.value || '').replace(/\D/g, '').slice(0, 6);
-    if (ci.value !== v) ci.value = v;
-    var cs = _el('loginCodeStatus');
-    if (cs && !cs.getAttribute('data-expired')) cs.innerHTML = '';
-    var sb = _el('btnSubmitLogin');
-    if (sb) sb.disabled = (v.length !== 6) || (Date.now() >= _loginExpireAt);
-}
-
-function _shakeCode() {
-    var ci = _el('inputLoginCode');
-    if (!ci) return;
-    ci.style.animation = 'none';
-    void ci.offsetWidth;
-    ci.style.animation = 'shake 0.4s 2';
-}
-
-async function submitLoginAPK() {
-    if (_loginBusy) return;
-    var id = (_el('inputLoginID').value || '').trim();
-    var code = (_el('inputLoginCode').value || '').trim();
-    var cs = _el('loginCodeStatus');
-    var btn = _el('btnSubmitLogin');
-    if (!isValidTelegramId(id)) { cs.innerHTML = _msgHtml('#EF4444', '❌ ID tidak valid'); soundError(); return; }
-    if (!/^\d{6}$/.test(code)) { cs.innerHTML = _msgHtml('#EF4444', '❌ Kode harus 6 digit angka'); soundError(); return; }
-    _loginBusy = true;
-    var origText = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = '⏳ Memverifikasi...';
-    try {
-        var r = await safeFetch(API_URL + '/api/auth/verify', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ chat_id: id, code: code, device_id: getDeviceId(), purpose: _loginMode }),
-            timeoutMs: 20000, skipAuthHandler: true
-        });
-        var j = await safeJson(r);
-        if (j && j.status === 'OK' && _loginMode === 'logout') {
-            showToast('✅ Perangkat lain berhasil dikeluarkan. Silakan login.', 'success', 5000);
-            _loginResetSteps(false);
-            await _lookupLoginId(id, false);
-            return;
-        }
-        if (j && j.status === 'OK' && j.token) {
-            if (_loginTimer) { clearInterval(_loginTimer); _loginTimer = null; }
-            safeSetStorage('pakel_session_token', j.token);
+    
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Memverifikasi...'; }
+    if (status) status.innerHTML = '<span style="color:#FBBF24;">⏳ Cek ke server...</span>';
+    
+    verifyTelegramId(id).then(function(res) {
+        if (res.ok || res.unknown) {
             safeSetStorage('chat_id', id);
             safeSetStorage('chat_id_apk', id);
-            if (j.nama) safeSetStorage('user_name', j.nama);
-            safeSetStorage('pakel_session_start', String(Date.now()));
+                // Save session timestamp (auto-fix)
+                try { localStorage.setItem('pakel_session_start', String(Date.now())); } catch(e) {}
             try {
-                var iv = localStorage.getItem('pakelstore_version');
-                if (iv) localStorage.setItem('pakel_login_version', iv);
-            } catch (e) { console.warn('[auth] simpan versi gagal', e); }
-            var nameEl = _el('welcomeName');
-            if (nameEl && j.nama) nameEl.textContent = j.nama;
-            _el('loginStepCode').style.display = 'none';
-            btn.style.display = 'none';
-            _el('loginOkMark').style.display = 'block';
-            _el('loginStatus').innerHTML = _msgHtml('#10B981', '✅ Verifikasi berhasil!');
-            soundLoginSuccess();
+                var _iv = localStorage.getItem('pakelstore_version');
+                if (_iv) localStorage.setItem('pakel_login_version', _iv);
+            } catch(e) {}
+                console.log('[AUTH] Session started (auto-fix) at ' + new Date().toISOString());
+            var nameEl = document.getElementById('welcomeName');
+            if (nameEl && res.nama) nameEl.textContent = res.nama;
+            if (status) status.innerHTML = '<span style="color:#10B981;">✅ Login berhasil!</span>';
+            // FIX v3.0: sound login success di momen ini
+            if (typeof soundLoginSuccess === 'function') soundLoginSuccess();
             haptic([80, 40, 80]);
+
+            // FIX v2.0: Flow notif berurutan
+            // [1] Tutup modal login (0.7s)
+            // [2] Toast welcome-first + sound ceria (0.9s)
+            // [3] Modal Welcome
+            // [4] Modal Disclaimer
+            // [5] Banner anti-scam
+
+            // STEP 1: Tutup modal login
             setTimeout(function() {
-                var m = _el('modalLoginAPK');
+                var m = document.getElementById('modalLoginAPK');
                 if (m) m.classList.remove('show');
-                _loginResetSteps(true);
-            }, 1200);
-            setTimeout(function() { if (typeof showWelcomeModal === 'function') showWelcomeModal(); }, 1900);
-            return;
-        }
-        var msg = (j && j.message) ? j.message : 'Verifikasi gagal';
-        var codeErr = j && j.code;
-        if (codeErr === 'CODE_WRONG') {
-            cs.innerHTML = _msgHtml('#EF4444', '❌ Mohon maaf kode salah, silahkan coba lagi.');
-            showToast('❌ Mohon maaf kode salah, silahkan coba lagi.', 'error', 4000);
-            _el('inputLoginCode').value = '';
-            _shakeCode();
-        } else if (codeErr === 'CODE_EXPIRED') {
-            cs.setAttribute('data-expired', '1');
-            _loginExpireAt = 0;
-            cs.innerHTML = _msgHtml('#EF4444', '❌ ' + escapeHtml(msg));
-            showToast('❌ ' + escapeHtml(msg), 'error', 5000);
-            _el('inputLoginCode').value = '';
-        } else if (codeErr === 'DEVICE_LOCKED') {
-            _showLockBox(j.device, msg);
+            }, 700);
+
+            // STEP 2: Toast welcome-first + sound (dari showToast type 'welcome')
+            setTimeout(function() {
+                var namaUser = res.nama || 'Player';
+                try {
+                    if (typeof showToast === 'function') {
+                        showToast('👋 Selamat datang, <b>' + escapeHtml(namaUser) + '</b>!', 'welcome', 2800);
+                    }
+                } catch(e) {}
+            }, 900);
+
+            // STEP 3: Modal welcome — tunggu toast hilang
+            setTimeout(function() {
+                var _waitLoginClose = function() {
+                    var lm = document.getElementById('modalLoginAPK');
+                    if (lm && lm.classList.contains('show')) {
+                        setTimeout(_waitLoginClose, 400);
+                        return;
+                    }
+                    if (typeof showWelcomeModal === 'function') showWelcomeModal();
+                };
+                _waitLoginClose();
+            }, 3800);
         } else {
-            cs.innerHTML = _msgHtml('#EF4444', '❌ ' + escapeHtml(msg));
-            showToast('❌ ' + escapeHtml(msg), 'error', 5000);
+            if (status) status.innerHTML = '<span style="color:#EF4444;">❌ ' + (res.reason || 'ID tidak terdaftar') + '<br>Mulai bot @Pakel_Mlbb_Store_bot dulu ya!</span>';
+            sError();
+            if (btn) { btn.disabled = false; btn.textContent = '🚀 MASUK PAKEL STORE'; }
         }
-        soundError();
-    } catch (e) {
-        console.warn('[auth] verify gagal', e);
-        cs.innerHTML = _msgHtml('#EF4444', '❌ Koneksi bermasalah. Periksa internet lalu coba lagi.');
-        soundError();
-    } finally {
-        _loginBusy = false;
-        if (btn && btn.style.display !== 'none') {
-            btn.textContent = origText;
-            btn.disabled = ((_el('inputLoginCode').value || '').length !== 6) || (Date.now() >= _loginExpireAt);
-        }
-    }
+    }).catch(function() {
+        safeSetStorage('chat_id', id);
+        safeSetStorage('chat_id_apk', id);
+        try { localStorage.setItem('pakel_session_start', String(Date.now())); } catch(e) {}
+        if (status) status.innerHTML = '<span style="color:#10B981;">✅ Login tersimpan!</span>';
+        setTimeout(function() {
+            var m = document.getElementById('modalLoginAPK');
+            if (m) m.classList.remove('show');
+            /* login toast removed */
+        }, 800);
+    });
 }
 
 function logoutAPK() {
     showConfirmModal({
         title: '🚪 LOGOUT APK?',
-        desc: 'Kamu akan keluar dari akun ini di perangkat ini. Untuk masuk lagi kamu perlu kode verifikasi baru.',
+        desc: 'Kamu akan keluar dari Pakel Store. ID Telegram akan dihapus.',
         okText: '✅ YA, LOGOUT',
         cancelText: '❌ BATAL',
         okColor: 'red'
-    }).then(async function(yes) {
-        if (!yes) return;
-        try {
-            await safeFetch(API_URL + '/api/auth/logout', { method: 'POST', timeoutMs: 4000, skipAuthHandler: true });
-        } catch (e) { console.warn('[logout] server tidak terjangkau, logout lokal saja', e); }
-        _clearLocalLogin();
-        try {
-            if (typeof _verifyCache !== 'undefined' && _verifyCache) {
-                Object.keys(_verifyCache).forEach(function(k) { delete _verifyCache[k]; });
-            }
-        } catch (e) { console.warn('[logout] clear cache gagal', e); }
-        location.reload();
+    }).then(function(yes) {
+        if (yes) {
+            try { 
+                localStorage.removeItem('chat_id_apk'); 
+                localStorage.removeItem('chat_id');
+                localStorage.removeItem('pakel_session_start');
+                localStorage.removeItem('pakel_welcome_shown');
+            } catch(e) {}
+            // FIX #7: clear verify cache biar gak memory leak
+            try {
+                if (typeof _verifyCache !== 'undefined' && _verifyCache) {
+                    Object.keys(_verifyCache).forEach(function(k) { delete _verifyCache[k]; });
+                }
+            } catch(e) {}
+            location.reload();
+        }
     });
 }
-
-document.addEventListener('DOMContentLoaded', function() {
-    var a = _el('inputLoginID'); if (a) a.addEventListener('input', onLoginIdInput);
-    var c = _el('inputLoginCode'); if (c) c.addEventListener('input', onLoginCodeInput);
-});
 
 /* ===== SOUND SYSTEM ===== */
 let _audioCtx = null;
@@ -1657,9 +1388,9 @@ function _unlockAudio() {
         if (_audioCtx && _audioCtx.state === 'suspended') {
             _audioCtx.resume().then(function() {
                 console.log('[SOUND] AudioContext unlocked');
-            }).catch(function(e){ console.warn('[promise]', e); });
+            }).catch(function(){});
         }
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
 }
 document.addEventListener('touchstart', _unlockAudio, { once: true, passive: true });
 document.addEventListener('click', _unlockAudio, { once: true, passive: true });
@@ -1679,7 +1410,7 @@ function playTone(freq, duration, type, volume) {
         gain.gain.exponentialRampToValueAtTime(0.001, _audioCtx.currentTime + duration);
         osc.connect(gain); gain.connect(_audioCtx.destination);
         osc.start(_audioCtx.currentTime); osc.stop(_audioCtx.currentTime + duration);
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
 }
 
 function soundClick() { playTone(880, 0.06, 'square', 0.08); setTimeout(() => playTone(1200, 0.04, 'square', 0.05), 30); }
@@ -1808,7 +1539,7 @@ function soundModalClose() {
 
 function toggleSound() {
     _soundEnabled = !_soundEnabled;
-    try { localStorage.setItem('pakel_sound', _soundEnabled ? '1' : '0'); } catch(e) { console.warn('[catch]', e); }
+    try { localStorage.setItem('pakel_sound', _soundEnabled ? '1' : '0'); } catch(e) {}
     showToast(_soundEnabled ? '🔊 Sound AKTIF' : '🔇 Sound MATI', 'info', 2000);
     if (_soundEnabled) soundClick();
     updateSoundButton();
@@ -1822,10 +1553,10 @@ function updateSoundButton() {
 try {
     const saved = localStorage.getItem('pakel_sound');
     if (saved === '0') _soundEnabled = false;
-} catch(e) { console.warn('[catch]', e); }
+} catch(e) {}
 
 /* KONFIGURASI */
-const API_URL = 'https://pakelstore-production.up.railway.app';
+const API_URL = 'https://web-production-3223c2.up.railway.app';
 const BOT_USERNAME = 'Pakel_Mlbb_Store_bot';
 const ADMIN_USERNAME = 'PakelMlbbOfficial';
 const FETCH_TIMEOUT_MS = 8000;
@@ -1834,28 +1565,14 @@ const MAX_RETRY = 2;
 /* SAFE HELPERS */
 async function safeFetch(url, options) {
     options = options || {};
-    /* timeout bisa diatur per-request (options.timeoutMs). Default 8 dtk. */
+    /* FIX: timeout bisa diatur per-request (options.timeoutMs). Default tetap 8 dtk. */
     const timeoutMs = options.timeoutMs || FETCH_TIMEOUT_MS;
     delete options.timeoutMs;
-    const skipAuth = !!options.skipAuthHandler;
-    delete options.skipAuthHandler;
-    const isApi = (typeof url === 'string') && url.indexOf(API_URL + '/api/') === 0;
-    const hadToken = !!safeGetStorage('pakel_session_token');
-    if (isApi) options.headers = Object.assign({}, _authHeaders(), options.headers || {});
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     options.signal = controller.signal;
-    try {
-        const r = await fetch(url, options);
-        clearTimeout(timeoutId);
-        if (isApi && hadToken && !skipAuth && r.status === 401) {
-            try {
-                const j = await r.clone().json();
-                if (j && j.code === 'SESSION_INVALID') handleSessionInvalid(j.message);
-            } catch (e2) { console.warn('[safeFetch] baca 401 gagal', e2); }
-        }
-        return r;
-    } catch (e) { clearTimeout(timeoutId); throw e; }
+    try { const r = await fetch(url, options); clearTimeout(timeoutId); return r; }
+    catch(e) { clearTimeout(timeoutId); throw e; }
 }
 
 async function safeJson(response) {
@@ -1911,16 +1628,11 @@ function isValidTelegramId(id) {
     return true;
 }
 
-function format(n) {
-    var x = Number(n);
-    if (!isFinite(x)) x = 0;
-    return x.toLocaleString('id-ID');
-}
 function formatRupiah(n) { try { return 'Rp ' + Number(n).toLocaleString('id-ID'); } catch(e) { return 'Rp ' + n; } }
 
 /* HAPTIC FEEDBACK */
 function haptic(ms) {
-    try { if (navigator.vibrate) navigator.vibrate(ms || 30); } catch(e) { console.warn('[catch]', e); }
+    try { if (navigator.vibrate) navigator.vibrate(ms || 30); } catch(e) {}
 }
 
 /* RIPPLE EFFECT */
@@ -1936,8 +1648,8 @@ function addRipple(e) {
         ripple.style.left = (e.clientX - r.left - size / 2) + 'px';
         ripple.style.top = (e.clientY - r.top - size / 2) + 'px';
         t.appendChild(ripple);
-        setTimeout(() => { try { ripple.remove(); } catch(e) { console.warn('[catch]', e); } }, 700);
-    } catch(e) { console.warn('[catch]', e); }
+        setTimeout(() => { try { ripple.remove(); } catch(e) {} }, 700);
+    } catch(e) {}
 }
 
 /* MENU */
@@ -1989,7 +1701,7 @@ function showConfirmModal(opts) {
             </div>
         `;
         document.body.appendChild(modal);
-        const cleanup = () => { try { modal.remove(); } catch(e) { console.warn('[catch]', e); } };
+        const cleanup = () => { try { modal.remove(); } catch(e) {} };
         const okBtn = modal.querySelector('#pakelConfirmOk');
         const cancelBtn = modal.querySelector('#pakelConfirmCancel');
         if (okBtn) okBtn.onclick = () => { cleanup(); resolve(true); };
@@ -2056,9 +1768,8 @@ window.addEventListener('load', () => {
     try {
         const isResuming = sessionStorage.getItem('pakel_session_active') === '1';
         if (isResuming) {
-            try { document.getElementById('splash').classList.add('hide'); } catch(e) { console.warn('[catch]', e); }
-            setTimeout(async () => {
-                try { await fetchPaketFromAPI(); } catch(e) { console.warn('[catch]', e); }
+            finishStoreSplash(async () => {
+                try { await fetchPaketFromAPI(); } catch(e) {}
                 initApp();
                 // FORCE LOGIN DULU: checkWelcome HANYA muncul kalau user udah login
                 var loggedIn = (function(){
@@ -2067,11 +1778,9 @@ window.addEventListener('load', () => {
                         return /^[0-9]{8,15}$/.test(cid);
                     } catch(e) { return false; }
                 })();
-                if (loggedIn) {
-                    checkWelcome();
-                }
+                if (loggedIn) checkWelcome();
                 checkAutoLoginAPK();
-            }, 100);
+            });
         } else {
             sessionStorage.setItem('pakel_session_active', '1');
             setTimeout(() => checkConnectionOnStart(), 1200);
@@ -2081,23 +1790,57 @@ window.addEventListener('load', () => {
     }
 });
 
+
+/* Store splash: fixed 2.5s royal loading; hacker terminal remains admin-only. */
+var _storeSplashStartedAt = Date.now();
+var _storeSplashDone = false;
+var _storeSplashTimer = null;
+(function startStoreSplash() {
+    var status = document.getElementById('splashStatus');
+    var fill = document.getElementById('storeLoadingFill');
+    var pct = document.getElementById('storeLoadingPercent');
+    var glow = document.querySelector('.store-loading-glow');
+    var tip = document.getElementById('storeTip');
+    var statuses = ['Memuat katalog VIP...', 'Memeriksa koneksi store...', 'Menyinkronkan data terbaru...', 'Menyiapkan pengalaman PAKELSTORE...'];
+    var tips = ['Jangan pernah membagikan password atau kode OTP.', 'Pastikan ID akun game sudah benar sebelum order.', 'Simpan bukti pembayaran sampai pesanan selesai.'];
+    var start = Date.now();
+    _storeSplashTimer = setInterval(function() {
+        var p = Math.min(100, Math.floor((Date.now() - start) / 2500 * 100));
+        if (fill) fill.style.width = p + '%';
+        if (pct) pct.textContent = p + '%';
+        if (glow) glow.style.left = p + '%';
+        if (status) status.textContent = statuses[Math.min(statuses.length - 1, Math.floor(p / 26))];
+        if (tip) tip.textContent = tips[Math.floor(Date.now() / 900) % tips.length];
+        if (p >= 100) clearInterval(_storeSplashTimer);
+    }, 35);
+})();
+function finishStoreSplash(callback) {
+    var remain = Math.max(0, 2500 - (Date.now() - _storeSplashStartedAt));
+    setTimeout(function() {
+        if (!_storeSplashDone) {
+            _storeSplashDone = true;
+            var splash = document.getElementById('splash');
+            if (splash) splash.classList.add('hide');
+        }
+        if (typeof callback === 'function') callback();
+    }, remain);
+}
+
 async function checkConnectionOnStart() {
     const statusEl = document.getElementById('splashStatus');
     if (statusEl) statusEl.textContent = '🔍 Checking network...';
     const online = await testConnection();
     if (online) {
         if (statusEl) statusEl.textContent = '✅ Connection secure!';
-        try { await fetchPaketFromAPI(); } catch(e) { console.warn('[catch]', e); }
-        setTimeout(() => {
-            document.getElementById('splash').classList.add('hide');
-            playHackerLoading(() => { initApp(); restoreLastState(); checkAutoLoginAPK(); checkWelcome(); });
-        }, 500);
+        try { await fetchPaketFromAPI(); } catch(e) {}
+        finishStoreSplash(() => {
+            initApp(); restoreLastState(); checkAutoLoginAPK(); checkWelcome();
+        });
     } else {
         if (statusEl) statusEl.textContent = '❌ No connection!';
-        setTimeout(() => {
-            document.getElementById('splash').classList.add('hide');
+        finishStoreSplash(() => {
             document.getElementById('offline').classList.add('show');
-        }, 600);
+        });
     }
 }
 
@@ -2159,7 +1902,7 @@ function detectRestockFromData(newData) {
             });
         }
         _lastStokMap = newStokMap;
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
 }
 
 async function fetchRestockFromAPI() {
@@ -2177,7 +1920,7 @@ async function fetchRestockFromAPI() {
                 _lastRestockKey = key;
             }
         }
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
 }
 
 function showRestockNotif(namaPaket, stokLama, stokBaru) {
@@ -2199,7 +1942,7 @@ function showRestockNotif(namaPaket, stokLama, stokBaru) {
         haptic(50);
         // Highlight paket card
         highlightRestockCard(namaPaket);
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
 }
 
 function highlightRestockCard(namaPaket) {
@@ -2210,7 +1953,7 @@ function highlightRestockCard(namaPaket) {
                 setTimeout(() => card.classList.remove('restock-new'), 3500);
             }
         });
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
 }
 
 
@@ -2226,9 +1969,9 @@ function restoreLastState() {
         var savedPoinModal = safeGetStorage('pakel_open_poin_modal');
         if (savedPoinModal) {
             var poinOrder = null;
-            try { poinOrder = JSON.parse(savedPoinModal); } catch(e) { console.warn('[catch]', e); }
+            try { poinOrder = JSON.parse(savedPoinModal); } catch(e) {}
             if (poinOrder && poinOrder.resi) {
-                safeFetch(API_URL + '/api/cek-resi?resi=' + encodeURIComponent(poinOrder.resi))
+                fetch(API_URL + '/api/cek-resi?resi=' + encodeURIComponent(poinOrder.resi))
                     .then(function(r) { return r.json(); })
                     .then(function(j) {
                         if (j && j.order && j.order.status === 'PENDING') {
@@ -2237,10 +1980,10 @@ function restoreLastState() {
                                 if (typeof startOrderPolling === 'function') startOrderPolling(poinOrder.resi);
                             }, 1200);
                         } else {
-                            try { localStorage.removeItem('pakel_open_poin_modal'); } catch(e) { console.warn('[catch]', e); }
+                            try { localStorage.removeItem('pakel_open_poin_modal'); } catch(e) {}
                         }
                     })
-                    .catch(function(e){ console.warn('[promise]', e); });
+                    .catch(function() {});
             }
         }
         var savedDetail = safeGetStorage('pakel_open_detail');
@@ -2254,7 +1997,7 @@ function restoreLastState() {
             var invData = null;
             try { invData = JSON.parse(savedInvoice); } catch(e) { invData = null; }
             if (invData && invData.resi) {
-                safeFetch(API_URL + '/api/cek-resi?resi=' + encodeURIComponent(invData.resi))
+                fetch(API_URL + '/api/cek-resi?resi=' + encodeURIComponent(invData.resi))
                     .then(function(r) { return r.json(); })
                     .then(function(j) {
                         if (j && j.order && j.order.status === 'PENDING') {
@@ -2263,15 +2006,15 @@ function restoreLastState() {
                                 if (typeof startOrderPolling === 'function') startOrderPolling(invData.resi);
                             }, 1000);
                         } else if (j && j.order && (j.order.status === 'BERHASIL' || j.order.status === 'DITOLAK')) {
-                            try { localStorage.removeItem('pakel_open_invoice'); } catch(e) { console.warn('[catch]', e); }
+                            try { localStorage.removeItem('pakel_open_invoice'); } catch(e) {}
                             if (typeof showOrderNotif === 'function') {
                                 showOrderNotif(j.order.status === 'BERHASIL' ? 'acc' : 'reject', j.order);
                             }
                         } else {
-                            try { localStorage.removeItem('pakel_open_invoice'); } catch(e) { console.warn('[catch]', e); }
+                            try { localStorage.removeItem('pakel_open_invoice'); } catch(e) {}
                         }
                     })
-                    .catch(function(e){ console.warn('[promise]', e); });
+                    .catch(function() {});
             }
         }
     } catch(e) { console.warn('[P6-RESTORE] err:', e); }
@@ -2301,7 +2044,7 @@ function initApp() {
                 renderKatalogPaket();
                 await autoRefreshPromos();
                 await fetchRestockFromAPI();
-            } catch(e) { console.warn('[catch]', e); }
+            } catch(e) {}
         }, 30000);
         // Initial restock fetch
         setTimeout(() => { fetchRestockFromAPI(); }, 5000);
@@ -2340,7 +2083,7 @@ function setupRipple() {
                 haptic(20);
             });
         }, 500);
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
 }
 
 function getDeviceInfo() {
@@ -2369,87 +2112,6 @@ function getDeviceInfo() {
     return { device, androidVer, browser, scr, conn };
 }
 
-const HACKER_STEPS = [
-    { text: "[SYSTEM] Initializing Pakel VIP Access...", cls: "", delay: 500 },
-    { text: "[SCAN] Detecting device fingerprint...", cls: "", delay: 600 },
-    { text: "  → DEVICE: __DEVICE__", cls: "ok", delay: 500 },
-    { text: "  → ANDROID: v__ANDROID__", cls: "ok", delay: 400 },
-    { text: "  → BROWSER: __BROWSER__", cls: "ok", delay: 400 },
-    { text: "  → SCREEN: __SCR__", cls: "ok", delay: 400 },
-    { text: "  → NETWORK: __CONN__", cls: "ok", delay: 400 },
-    { text: "[LOAD] Loading Moonton server config...", cls: "", delay: 600 },
-    { text: "  → Server: ID-GLOBAL-02", cls: "ok", delay: 500 },
-    { text: "[BYPASS] Bypassing anti-cheat v2.4...", cls: "warn", delay: 700 },
-    { text: "  → Anti-cheat signature: DETECTED", cls: "hack", delay: 500 },
-    { text: "  → Scanning ports... 21, 22, 80, 443", cls: "warn", delay: 500 },
-    { text: "  → Exploiting vulnerability...", cls: "hack", delay: 500 },
-    { text: "  → BYPASS SUCCESSFUL ✅", cls: "ok", delay: 500 },
-    { text: "[INJECT] Injecting VIP Script...", cls: "", delay: 600 },
-    { text: "  → Damage module: LOADED", cls: "ok", delay: 400 },
-    { text: "  → Drone View X10: LOADED", cls: "ok", delay: 400 },
-    { text: "  → Server Lag Panel: LOADED", cls: "ok", delay: 400 },
-    { text: "[VERIFY] Verifying anti-ban shield...", cls: "", delay: 600 },
-    { text: "  → Shield level: MAXIMUM 🛡️", cls: "ok", delay: 500 },
-    { text: "[ACCESS] Granting VIP access...", cls: "success", delay: 700 },
-    { text: "✅ ACCESS GRANTED — WELCOME VIP!", cls: "success", delay: 700 }
-];
-
-function playHackerLoading(callback) {
-    const screen = document.getElementById('hackerLoad');
-    const terminal = document.getElementById('hackerTerminal');
-    const bar = document.getElementById('hackerBar');
-    const status = document.getElementById('hackerStatus');
-    if (!screen || !terminal) { if (callback) callback(); return; }
-    screen.classList.add('show');
-    terminal.innerHTML = '';
-    bar.style.width = '0%';
-    soundHacker();
-    const dev = getDeviceInfo();
-    const steps = HACKER_STEPS.map(s => ({
-        ...s,
-        text: s.text.replace('__DEVICE__', dev.device).replace('__ANDROID__', dev.androidVer).replace('__BROWSER__', dev.browser).replace('__SCR__', dev.scr).replace('__CONN__', dev.conn)
-    }));
-    status.textContent = '00s | 0% — Establishing secure tunnel...';
-    startMatrixRain();
-    const timerStart = Date.now();
-    const timerInterval = setInterval(() => {
-        const elapsed = Math.floor((Date.now() - timerStart) / 1000);
-        if (status.textContent) {
-            const parts = status.textContent.split('|');
-            if (parts.length >= 2) status.textContent = `${String(elapsed).padStart(2, '0')}s |${parts.slice(1).join('|')}`;
-        }
-    }, 1000);
-    let i = 0;
-    const total = steps.length;
-    let cum = 0;
-    steps.forEach(step => {
-        cum += step.delay;
-        setTimeout(() => {
-            try {
-                const line = document.createElement('div');
-                line.className = 'hacker-line ' + step.cls;
-                line.textContent = step.text;
-                terminal.appendChild(line);
-                terminal.scrollTop = terminal.scrollHeight;
-                const progress = Math.round(((i + 1) / total) * 100);
-                bar.style.width = progress + '%';
-                const elapsed = Math.floor((Date.now() - timerStart) / 1000);
-                status.textContent = `${String(elapsed).padStart(2, '0')}s | ${progress}% — ${step.text.replace(/\[.*?\]\s*/, '').substring(0, 30)}`;
-                i++;
-            } catch(e) { console.warn('[catch]', e); }
-        }, cum);
-    });
-    setTimeout(() => {
-        try {
-            clearInterval(timerInterval);
-            screen.classList.remove('show');
-            stopMatrixRain();
-            soundSuccess();
-            if (callback) callback();
-        } catch(e) { if (callback) callback(); }
-    }, cum + 1000);
-}
-
 let _matrixInterval = null;
 function startMatrixRain() {
     const canvas = document.getElementById('matrixCanvas');
@@ -2474,7 +2136,7 @@ function startMatrixRain() {
                 if (drops[i] * fontSize > canvas.height && Math.random() > 0.975) drops[i] = 0;
                 drops[i]++;
             }
-        } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
     }
     draw();
     _matrixInterval = setInterval(draw, 50);
@@ -2565,7 +2227,7 @@ function setupSearch() {
 }
 
 function goPage(page) {
-    try { safeSetStorage('pakel_last_page', page); } catch(e) { console.warn('[catch]', e); }
+    try { safeSetStorage('pakel_last_page', page); } catch(e) {}
     document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
     const target = document.getElementById('page-' + page);
     if (target) target.classList.add('active');
@@ -2579,7 +2241,7 @@ function goPage(page) {
 async function openDetail(kode) {
     const p = PAKET_DATA.find(x => x.kode === kode);
     if (!p) return;
-    try { safeSetStorage('pakel_open_detail', kode); } catch(e) { console.warn('[catch]', e); }
+    try { safeSetStorage('pakel_open_detail', kode); } catch(e) {}
     const hf = getHargaFinal(p);
     document.getElementById('modalName').textContent = p.nama;
     document.getElementById('modalPrice').textContent = formatRupiah(hf) + (FLASH_SALE_DISKON > 0 ? ' (Flash Sale ' + FLASH_SALE_DISKON + '%)' : '');
@@ -2669,7 +2331,7 @@ async function openDetail(kode) {
 function closeModal(e) {
     if (e && e.target && e.target.id !== 'modalPaket') return;
     document.getElementById('modalPaket').classList.remove('show');
-    try { localStorage.removeItem('pakel_open_detail'); } catch(e) { console.warn('[catch]', e); }
+    try { localStorage.removeItem('pakel_open_detail'); } catch(e) {}
 }
 
 /* ==================== ORDER PAKET (TRANSFER) ==================== */
@@ -2702,7 +2364,7 @@ async function _orderInternal(kode, method) {
             hasPending = true;
             pendingData = jPending.pending[0];
         }
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
     if (!hasPending) {
         try {
             const localPending = safeGetStorage('pending_order_' + chatId);
@@ -2714,7 +2376,7 @@ async function _orderInternal(kode, method) {
                     pendingData = { resi: lp.resi, paket: lp.paket, harga: lp.harga };
                 } else localStorage.removeItem('pending_order_' + chatId);
             }
-        } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
     }
     if (hasPending && pendingData) {
         document.getElementById('modalPaket').classList.remove('show');
@@ -2740,7 +2402,7 @@ async function _orderInternal(kode, method) {
             const result = await safeJson(response);
             if (result && result.status === 'OK') {
                 document.getElementById('modalPaket').classList.remove('show');
-                try { localStorage.removeItem('pakel_open_detail'); } catch(e) { console.warn('[catch]', e); }
+                try { localStorage.removeItem('pakel_open_detail'); } catch(e) {}
             showInvoice(result);
                 return;
             } else {
@@ -2780,7 +2442,7 @@ async function _orderPoinInternal(kode) {
         const rCek = await safeFetch(API_URL + '/api/cek-poin?chat_id=' + encodeURIComponent(chatId));
         const jCek = await safeJson(rCek);
         if (jCek && jCek.status === 'OK' && jCek.data) saldoPoin = Number(jCek.data.points) || 0;
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
 
     if (saldoPoin < p.poin) {
         showToast('❌ Poin kamu kurang! Butuh <b>' + p.poin + ' poin</b>, saldo <b>' + saldoPoin + ' poin</b>.', 'error', 6000);
@@ -2809,7 +2471,7 @@ async function _orderPoinInternal(kode) {
             }
             return;
         }
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
 
     showToast('⏳ Memproses tukar poin...', 'info');
     try {
@@ -2821,7 +2483,7 @@ async function _orderPoinInternal(kode) {
         const result = await safeJson(response);
         if (result && result.status === 'OK') {
             document.getElementById('modalPaket').classList.remove('show');
-            try { localStorage.removeItem('pakel_open_poin_modal'); } catch(e) { console.warn('[catch]', e); }
+            try { localStorage.removeItem('pakel_open_poin_modal'); } catch(e) {}
             if (result.pending || result.payment_method === 'POIN') {
                 showPendingPoinModal(result);
                 if (typeof startOrderPolling === 'function' && result.resi) {
@@ -2840,7 +2502,7 @@ async function _orderPoinInternal(kode) {
 
 /* ==================== INVOICE (TRANSFER) ==================== */
 function showInvoice(data) {
-    const expiredAt = (data.ts && Number(data.ts) > 0) ? (Number(data.ts) * 1000 + 15 * 60 * 1000) : (Date.now() + 15 * 60 * 1000);
+    const expiredAt = Date.now() + (15 * 60 * 1000);
     const modal = document.createElement('div');
     modal.className = 'modal-overlay show';
     modal.innerHTML = `
@@ -2860,7 +2522,7 @@ function showInvoice(data) {
             <div class="modal-desc">
                 <b>💳 PEMBAYARAN</b><br><br>
                 ${(data.payment_method === 'QRIS') ?
-                    '<b>📱 SCAN QRIS:</b><br><img class="qris-img" src="https://pakelstore.github.io/PakelStore/qris.jpg" alt="QRIS"><br>Bisa pakai DANA, OVO, GoPay, ShopeePay, LinkAja, m-Banking.<br><br>' :
+                    '<b>📱 SCAN QRIS:</b><br><img class="qris-img" src="https://pakelmlbb.github.io/ml.hackvip/qris.jpg" alt="QRIS"><br>Bisa pakai DANA, OVO, GoPay, ShopeePay, LinkAja, m-Banking.<br><br>' :
                     '<b>💳 TRANSFER DANA/GoPay:</b><br><code>085188371150</code><button class="btn-copy" onclick="copyText(\'085188371150\', \'Nomor DANA\')">📋 Copy</button><br>A/N: PakelMlbb<br><br>'
                 }
                 <b>3) Kirim bukti ke bot:</b><br>
@@ -2904,7 +2566,7 @@ function showInvoice(data) {
         if (cid) safeSetStorage('pending_order_' + cid, JSON.stringify({ resi: data.resi, paket: data.paket, harga: data.harga_final_str, ts: Date.now() }));
         safeSetStorage('pakel_open_invoice', JSON.stringify(data));
         safeSetStorage('pakel_last_page', 'home');
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
     soundSuccess();
     haptic(80);
 }
@@ -2940,7 +2602,7 @@ async function confirmCloseInvoice(btn) {
                 return;
             }
         }
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
     const konfirmasi = await showConfirmModal({
         title: '⚠️ Keluar dari Halaman Ini?',
         desc: `Pesanan masih <b>PENDING</b>.<br><br><b>Resi:</b> ${escapeHtml(resi)}<br><br>Mau batalkan pesanan?`,
@@ -3068,26 +2730,26 @@ async function cancelOrder(resi) {
         const j = await safeJson(r);
         if (j && j.status === 'OK') {
             showToast('✅ Pesanan dibatalkan!', 'success', 5000);
-            try { localStorage.removeItem('pending_order_' + chatId); } catch(e) { console.warn('[catch]', e); }
-            try { localStorage.removeItem('pakel_open_invoice'); } catch(e) { console.warn('[catch]', e); }
+            try { localStorage.removeItem('pending_order_' + chatId); } catch(e) {}
+            try { localStorage.removeItem('pakel_open_invoice'); } catch(e) {}
             if (typeof _pollIntervals !== 'undefined') {
                 Object.keys(_pollIntervals).forEach(k => { clearInterval(_pollIntervals[k]); delete _pollIntervals[k]; });
             }
             document.querySelectorAll('.modal-overlay.show').forEach(m => {
                 if (m.id === 'modalPaket') return;
                 if (m.id === 'pakelConfirmModal') return;
-                try { m.remove(); } catch(e) { console.warn('[catch]', e); }
+                try { m.remove(); } catch(e) {}
             });
             setTimeout(() => goPage('home'), 500);
         } else {
             const pesan = j && j.message ? j.message : 'Gagal batalkan pesanan';
             if (pesan.includes('sudah diproses') || pesan.includes('sudah di-ACC') || pesan.includes('DITOLAK') || pesan.includes('EXPIRED')) {
                 showToast('ℹ️ Pesanan sudah selesai diproses. Order paket baru aja.', 'info', 5000);
-                try { localStorage.removeItem('pending_order_' + chatId); } catch(e) { console.warn('[catch]', e); }
+                try { localStorage.removeItem('pending_order_' + chatId); } catch(e) {}
                 document.querySelectorAll('.modal-overlay.show').forEach(m => {
                     if (m.id === 'modalPaket') return;
                     if (m.id === 'pakelConfirmModal') return;
-                    try { m.remove(); } catch(e) { console.warn('[catch]', e); }
+                    try { m.remove(); } catch(e) {}
                 });
                 setTimeout(() => goPage('home'), 500);
             } else {
@@ -3195,18 +2857,18 @@ async function uploadBukti(input, resi) {
             try { 
                 var cid = safeGetStorage('chat_id'); 
                 if (cid) safeSetStorage('pending_order_' + cid, JSON.stringify({ resi: resi, ts: Date.now() })); 
-            } catch(e) { console.warn('[catch]', e); }
+            } catch(e) {}
             if (typeof startOrderPolling === 'function') startOrderPolling(resi);
             try {
                 var pendingList = JSON.parse(safeGetStorage('pending_upload_list') || '[]');
                 if (pendingList.indexOf(resi) === -1) pendingList.push(resi);
                 safeSetStorage('pending_upload_list', JSON.stringify(pendingList));
-            } catch(e) { console.warn('[catch]', e); }
+            } catch(e) {}
         }
     } catch(e) {
         showUploadError('Koneksi internet bermasalah atau server offline');
     }
-    try { input.value = ''; } catch(e) { console.warn('[catch]', e); }
+    try { input.value = ''; } catch(e) {}
 }
 
 
@@ -3225,7 +2887,7 @@ async function startOrderPolling(resi) {
                     clearInterval(_pollIntervals[resi]); delete _pollIntervals[resi];
                     document.querySelectorAll('.modal-overlay.show').forEach(m => {
                         if (m.id === 'pakelConfirmModal' || m.id === 'modalPaket' || m.id === 'orderNotifModal') return;
-                        try { m.remove(); } catch(e) { console.warn('[catch]', e); }
+                        try { m.remove(); } catch(e) {}
                     });
                     // Tampilkan notif ACC baru
                     if (typeof showOrderNotif === 'function') {
@@ -3238,18 +2900,18 @@ async function startOrderPolling(resi) {
                     clearInterval(_pollIntervals[resi]); delete _pollIntervals[resi];
                     document.querySelectorAll('.modal-overlay.show').forEach(m => {
                         if (m.id === 'pakelConfirmModal' || m.id === 'modalPaket' || m.id === 'orderNotifModal') return;
-                        try { m.remove(); } catch(e) { console.warn('[catch]', e); }
+                        try { m.remove(); } catch(e) {}
                     });
                     if (typeof showOrderNotif === 'function') {
                         showOrderNotif('reject', j.order);
                     } else {
                         showToast('❌ Pesanan ditolak.', 'error', 8000);
                     }
-                    try { const cid = safeGetStorage('chat_id'); if (cid) localStorage.removeItem('pending_order_' + cid); } catch(e) { console.warn('[catch]', e); }
+                    try { const cid = safeGetStorage('chat_id'); if (cid) localStorage.removeItem('pending_order_' + cid); } catch(e) {}
                     document.querySelectorAll('.modal-overlay.show').forEach(m => {
                         if (m.id === 'modalPaket') return;
                         if (m.id === 'pakelConfirmModal') return;
-                        try { m.remove(); } catch(e) { console.warn('[catch]', e); }
+                        try { m.remove(); } catch(e) {}
                     });
                     setTimeout(() => goPage('home'), 500);
                 } else if (st === 'CANCELLED') {
@@ -3257,16 +2919,16 @@ async function startOrderPolling(resi) {
                 } else if (st === 'EXPIRED') {
                     clearInterval(_pollIntervals[resi]); delete _pollIntervals[resi];
                     showToast('⏰ Pesanan expired.', 'error', 8000);
-                    try { const cid = safeGetStorage('chat_id'); if (cid) localStorage.removeItem('pending_order_' + cid); } catch(e) { console.warn('[catch]', e); }
+                    try { const cid = safeGetStorage('chat_id'); if (cid) localStorage.removeItem('pending_order_' + cid); } catch(e) {}
                     document.querySelectorAll('.modal-overlay.show').forEach(m => {
                         if (m.id === 'modalPaket') return;
                         if (m.id === 'pakelConfirmModal') return;
-                        try { m.remove(); } catch(e) { console.warn('[catch]', e); }
+                        try { m.remove(); } catch(e) {}
                     });
                     setTimeout(() => goPage('home'), 500);
                 }
             }
-        } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
     }, 5000);
     setTimeout(() => {
         if (_pollIntervals[resi]) { clearInterval(_pollIntervals[resi]); delete _pollIntervals[resi]; }
@@ -3278,7 +2940,7 @@ function showSuccessModal(order) {
     window._lastOrderData = order;
     document.querySelectorAll('.modal-overlay.show').forEach(m => {
         if (m.id === 'pakelConfirmModal' || m.id === 'modalPaket' || m.id === 'modalInbox' || m.id === 'modalLiveChat') return;
-        try { m.remove(); } catch(e) { console.warn('[catch]', e); }
+        try { m.remove(); } catch(e) {}
     });
     const modal = document.createElement('div');
     modal.className = 'modal-overlay show';
@@ -3393,7 +3055,7 @@ async function loadVoucherAktif() {
                         <div class="paket-name">🎫 Kode: <span style="color:#06B6D4;">${escapeHtml(v.kode)}</span></div>
                         <div class="paket-badge badge-ok">AKTIF</div>
                     </div>
-                    <div class="paket-desc">Diskon Rp ${Number(v.diskon).toLocaleString('id-ID')} untuk checkout. Sisa: ${v.sisa} kuota.</div>
+                    <div class="paket-desc">Diskon ${Number(v.diskon)}% semua paket. Sisa: ${v.sisa} kuota.</div>
                     <div class="paket-actions"><button class="btn-order" onclick="goPage('voucher')">🎫 REDEEM SEKARANG</button></div>
                 </div>
             `).join('');
@@ -3423,7 +3085,7 @@ async function redeemVoucher() {
         const j = await safeJson(r);
         if (j && j.status === 'OK') {
             // FIX v2.0: sound voucher redeem khusus
-            showToast('✅ Voucher ' + escapeHtml(kode) + ' berhasil! Diskon Rp ' + Number(j.diskon).toLocaleString('id-ID'), 'voucher', 4000);
+            showToast('✅ Voucher ' + escapeHtml(kode) + ' berhasil! Diskon ' + Number(j.diskon) + '%', 'voucher', 4000);
             inputKode.value = '';
             safeSetStorage('chat_id', chatId);
         } else showToast('❌ ' + (j && j.message ? j.message : 'Voucher gagal'), 'error');
@@ -3542,7 +3204,7 @@ async function fetchTestimoni() {
         if (j && j.status === 'OK' && Array.isArray(j.testimoni)) {
             return j.testimoni;
         }
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
     return [];
 }
 
@@ -3590,7 +3252,7 @@ async function loadTestimoni() {
     if (window._testiAutoRefresh) clearInterval(window._testiAutoRefresh);
     window._testiAutoRefresh = setInterval(async function() {
         if (document.hidden) return;
-        try { await refreshTestimoni(); } catch(e) { console.warn('[catch]', e); }
+        try { await refreshTestimoni(); } catch(e) {}
     }, 15000);
 }
 /* ===== END TESTIMONI ===== */
@@ -3646,8 +3308,8 @@ function closeWelcome() {
     /* SMART PATCH v3.1 */
     var m = document.getElementById('modalWelcome');
     if (m) m.classList.remove('show');
-    try { if (typeof soundClick === 'function') soundClick(); } catch(e) { console.warn('[catch]', e); }
-    try { safeSetStorage('pakel_welcome_shown', '1'); } catch(e) { console.warn('[catch]', e); }
+    try { if (typeof soundClick === 'function') soundClick(); } catch(e) {}
+    try { safeSetStorage('pakel_welcome_shown', '1'); } catch(e) {}
     setTimeout(function() {
         try {
             if (localStorage.getItem('pakel_disclaimer_shown') !== '1') {
@@ -3743,7 +3405,7 @@ function closeDisclaimer() {
     const m = document.getElementById('modalDisclaimer');
     if (m) m.classList.remove('show');
     soundClick();
-    try { localStorage.setItem('pakel_disclaimer_shown', '1'); } catch(e) { console.warn('[catch]', e); }
+    try { localStorage.setItem('pakel_disclaimer_shown', '1'); } catch(e) {}
 }
 function checkDisclaimer() {
     try {
@@ -3819,56 +3481,18 @@ function openNetworkSettings() {
     const isMac = /Macintosh|Mac OS X/i.test(ua);
     let opened = false;
 
-    // Coba NATIVE BRIDGE dulu (kalau APK lo support)
+    // Native bridge is optional; unsupported external schemes are never opened.
     try {
-        if (window.AndroidBridge) {
-            if (typeof window.AndroidBridge.openWifiSettings === 'function') {
-                window.AndroidBridge.openWifiSettings();
-                opened = true;
-                console.log('[SETTINGS] Native bridge: openWifiSettings()');
-            } else if (typeof window.AndroidBridge.openSettings === 'function') {
-                window.AndroidBridge.openSettings();
-                opened = true;
-            }
+        if (window.AndroidBridge && typeof window.AndroidBridge.openWifiSettings === 'function') {
+            window.AndroidBridge.openWifiSettings();
+            opened = true;
+        } else if (window.AndroidBridge && typeof window.AndroidBridge.openSettings === 'function') {
+            window.AndroidBridge.openSettings();
+            opened = true;
         }
-    } catch(e) { console.warn('[catch]', e); }
+    } catch (e) {}
 
-    if (!opened && isAndroid) {
-        // 5 LAYER INTENT untuk Android
-        const methods = [
-            // Layer 1: WiFi Settings (paling spesifik)
-            'intent:#Intent;action=android.settings.WIFI_SETTINGS;end',
-            // Layer 2: Wireless Settings
-            'intent:#Intent;action=android.settings.WIRELESS_SETTINGS;end',
-            // Layer 3: WifiSettings component
-            'intent:#Intent;component=com.android.settings/.wifi.WifiSettings;end',
-            // Layer 4: General Settings
-            'intent:#Intent;action=android.settings.SETTINGS;end',
-            // Layer 5: Settings via scheme
-            'intent://settings/#Intent;scheme=android-app;end'
-        ];
-        for (const m of methods) {
-            try {
-                const a = document.createElement('a');
-                a.href = m;
-                a.style.display = 'none';
-                document.body.appendChild(a);
-                a.click();
-                setTimeout(() => { try { document.body.removeChild(a); } catch(e) { console.warn('[catch]', e); } }, 100);
-                opened = true;
-                console.log('[SETTINGS] Android intent tried:', m.substring(0, 50));
-                break;
-            } catch(e) { console.warn('[catch]', e); }
-        }
-    } else if (!opened && isWindows) {
-        try { window.location.href = 'ms-settings:network-wifi'; opened = true; } catch(e) { console.warn('[catch]', e); }
-    } else if (!opened && isMac) {
-        try { window.location.href = 'x-apple.systempreferences:com.apple.preference.network'; opened = true; } catch(e) { console.warn('[catch]', e); }
-    } else if (!opened && isIOS) {
-        try { window.location.href = 'App-Prefs:root=WIFI'; opened = true; } catch(e) { console.warn('[catch]', e); }
-    }
-
-    setTimeout(() => { showNetworkGuideModal(isAndroid, isIOS, isWindows, isMac, opened); }, 400);
+    showNetworkGuideModal(isAndroid, isIOS, isWindows, isMac, opened);
 }
 
 function showNetworkGuideModal(isAndroid, isIOS, isWindows, isMac, autoOpened) {
@@ -3936,7 +3560,7 @@ function showNetworkGuideModal(isAndroid, isIOS, isWindows, isMac, autoOpened) {
             ${autoNote}
             <div style="margin-bottom:18px;">${stepsHtml}</div>
             <div class="modal-actions">
-                <button class="btn-modal-primary" onclick="location.reload()">🔄 COBA LAGI</button>
+                <button class="btn-modal-primary" onclick="location.reload()">🔄 COBA SAMBUNGKAN</button>
                 <button class="btn-modal-secondary" onclick="document.getElementById('networkGuideModal').remove()">Tutup</button>
             </div>
         </div>
@@ -4257,7 +3881,7 @@ async function autoRefreshPromos() {
                 const newKodes = j1.vouchers.filter(v => !oldKodes.includes(v.kode));
                 if (newKodes.length > 0) {
                     const v = newKodes[0];
-                    showToast(`🎁 <b>VOUCHER BARU: ${escapeHtml(v.kode)}</b><br>Diskon Rp ${Number(v.diskon).toLocaleString('id-ID')}!`, 'success', 8000);
+                    showToast(`🎁 <b>VOUCHER BARU: ${escapeHtml(v.kode)}</b><br>Diskon ${Number(v.diskon)}%!`, 'success', 8000);
                     loadVoucherAktif();
                 }
             }
@@ -4293,7 +3917,7 @@ async function autoRefreshPromos() {
                 renderKatalogPaket();
             }
         }
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
 }
 
 /* ==================== LIVE TICKER ==================== */
@@ -4313,7 +3937,7 @@ function showLiveTicker() {
         textEl.innerHTML = `<b>${escapeHtml(nama)}</b> baru beli <b>${escapeHtml(pkt)}</b> — ${escapeHtml(harga)} (${escapeHtml(waktu)})`;
         ticker.classList.add('show');
         setTimeout(() => ticker.classList.remove('show'), 6000);
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
 }
 setTimeout(() => { showLiveTicker(); setInterval(showLiveTicker, 15000); }, 8000);
 
@@ -4340,7 +3964,7 @@ function showToast(msg, type, duration) {
             case 'copy': soundCopy(); break;
             case 'info': soundClick(); break;
         }
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
     try {
         var c = document.getElementById('pakel-toast-root');
         if (!c) {
@@ -4389,7 +4013,7 @@ function showToast(msg, type, duration) {
         c.appendChild(t);
         setTimeout(function() {
             t.classList.add('hide');
-            setTimeout(function() { try { t.parentNode.removeChild(t); } catch(e) { console.warn('[catch]', e); } }, 320);
+            setTimeout(function() { try { t.parentNode.removeChild(t); } catch(e) {} }, 320);
         }, duration);
     } catch(e) { console.warn('[TOAST] err:', e); }
 }
@@ -4400,7 +4024,7 @@ function setupConnectionMonitor() {
         document.getElementById('offline').classList.remove('show');
         showToast('✅ Koneksi kembali!', 'success');
         if (!API_ONLINE) {
-            fetchPaketFromAPI().then(() => { renderHomePaket(); renderKatalogPaket(); loadVoucherAktif(); }).catch(function(e){ console.warn('[promise]', e); });
+            fetchPaketFromAPI().then(() => { renderHomePaket(); renderKatalogPaket(); loadVoucherAktif(); }).catch(()=>{});
         }
         setTimeout(function() {
             if (typeof restoreLastState === 'function') restoreLastState();
@@ -4420,7 +4044,7 @@ function setupConnectionMonitor() {
             const online = await testConnection();
             if (!online) document.getElementById('offline').classList.add('show');
             else document.getElementById('offline').classList.remove('show');
-        } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
     }, 5000);
 }
 
@@ -4473,7 +4097,7 @@ function launchConfetti() {
             }
         }
         animate();
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
 }
 
 /* ==================== OPEN TELEGRAM ==================== */
@@ -4506,7 +4130,7 @@ function startFlashTimer() {
             const t1 = document.getElementById('flashTitle'), t2 = document.getElementById('flashTitle2');
             if (t1) t1.textContent = 'Diskon ' + FLASH_SALE_DISKON + '% Semua Paket!';
             if (t2) t2.textContent = 'Diskon ' + FLASH_SALE_DISKON + '% Semua Paket!';
-        } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
     }
     update();
     setInterval(update, 1000);
@@ -4562,7 +4186,7 @@ window.addEventListener('load', () => {
         const smallWarn = ['%c⚠️ Area ini KHUSUS DEVELOPER PAKEL MLBBSTORE.\n\nKalau kamu bukan developer resmi, TUTUP SEKARANG!\n\n© Pakel MlbbStore', 'font-size:14px; color:#FBBF24; font-weight:bold; line-height:1.6;'];
         console.log(bigWarn[0], bigWarn[1]);
         console.log(smallWarn[0], smallWarn[1]);
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
     try {
         const style = document.createElement('style');
         style.textContent = `
@@ -4572,9 +4196,9 @@ window.addEventListener('load', () => {
             @media print { body { display: none !important; } }
         `;
         document.head.appendChild(style);
-    } catch(e) { console.warn('[catch]', e); }
-    try { if (window.top !== window.self) window.top.location = window.self.location; } catch(e) { console.warn('[catch]', e); }
-    try { window._pakelMark = 'PAKEL-MLBB-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8); } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
+    try { if (window.top !== window.self) window.top.location = window.self.location; } catch(e) {}
+    try { window._pakelMark = 'PAKEL-MLBB-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8); } catch(e) {}
     console.log('%c🔒 Pakel Security v1.0 — ACTIVE', 'color:#10B981; font-weight:900; font-size:14px;');
 })();
 
@@ -4667,10 +4291,56 @@ document.addEventListener('keydown', (e) => {
 })();
 
 
+
+/* Backend build watcher: /api/sync.build is the authoritative deployed build ID. */
+(function setupBuildWatcher() {
+    var KEY = 'pakelstore_backend_build';
+    var busy = false;
+    async function checkBackendBuild() {
+        if (busy || !navigator.onLine) return;
+        busy = true;
+        try {
+            var response = await safeFetch(API_URL + '/api/sync', { method: 'GET', timeoutMs: 6000, cache: 'no-store' });
+            var data = await safeJson(response);
+            if (response.ok && data && data.status === 'OK' && data.build) {
+                var latest = String(data.build);
+                var previous = null;
+                try { previous = localStorage.getItem(KEY); } catch(e) {}
+                if (!previous) {
+                    try { localStorage.setItem(KEY, latest); } catch(e) {}
+                } else if (previous !== latest) {
+                    try { localStorage.setItem(KEY, latest); } catch(e) {}
+                    showToast('✨ Versi store baru terdeteksi. Memuat ulang...', 'info', 2200);
+                    setTimeout(function() { window.location.reload(); }, 1800);
+                }
+            }
+        } catch(e) {
+            // Offline or API temporarily unavailable: retry on the next interval.
+        } finally {
+            busy = false;
+        }
+    }
+    function updateNetworkMode() {
+        var connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+        var type = connection && (connection.effectiveType || connection.type);
+        var low = !!(connection && (connection.saveData || /^(slow-2g|2g|3g)$/i.test(String(type || ''))));
+        document.documentElement.classList.toggle('low-data-mode', low);
+        if (low && !window.__pakelLowDataNotified) {
+            window.__pakelLowDataNotified = true;
+            try { showToast('📶 Adaptive Low-Data Mode aktif', 'info', 2500); } catch(e) {}
+        }
+    }
+    updateNetworkMode();
+    var conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    if (conn && conn.addEventListener) conn.addEventListener('change', updateNetworkMode);
+    setTimeout(checkBackendBuild, 3500);
+    setInterval(checkBackendBuild, 180000);
+})();
+
 /* ===== FORCE UPDATE NOTIFIER PAKELSTORE ===== */
 (function(){
     'use strict';
-    var VERSION_URL = 'https://pakelstore.github.io/PakelStore/version-store.json';
+    var VERSION_URL = 'https://pakelmlbb.github.io/ml.hackvip/version-store.json';
     var LS_KEY = 'pakelstore_version';
     
     function getInstalledVersion() {
@@ -4678,10 +4348,10 @@ document.addEventListener('keydown', (e) => {
             var params = new URLSearchParams(window.location.search);
             var v = params.get('v');
             if (v) {
-                try { localStorage.setItem(LS_KEY, v); } catch(e) { console.warn('[catch]', e); }
+                try { localStorage.setItem(LS_KEY, v); } catch(e) {}
                 return String(v);
             }
-        } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
         try { return localStorage.getItem(LS_KEY) || null; } catch(e) { return null; }
     }
     
@@ -4696,7 +4366,7 @@ document.addEventListener('keydown', (e) => {
                 var latestVer = String(data.version || '1.0');
                 var currentVer = getInstalledVersion();
                 if (!currentVer) {
-                    try { localStorage.setItem(LS_KEY, latestVer); } catch(e) { console.warn('[catch]', e); }
+                    try { localStorage.setItem(LS_KEY, latestVer); } catch(e) {}
                     console.log('[FORCE-UPDATE] First install: ' + latestVer);
                     return;
                 }
@@ -4804,7 +4474,7 @@ function applyTheme(mode) {
     }
     var btn = document.getElementById('themeToggleBtn');
     if (btn) btn.textContent = (mode === 'light') ? '☀️' : '🌙';
-    try { localStorage.setItem('pakel_theme', mode); } catch(e) { console.warn('[catch]', e); }
+    try { localStorage.setItem('pakel_theme', mode); } catch(e) {}
 }
 function toggleTheme() {
     var cur = getSavedTheme();
@@ -4821,7 +4491,7 @@ function dismissBanner() {
     if (!el) return;
     el.classList.add('slide-out');
     setTimeout(function() { el.classList.add('hide'); }, 400);
-    try { localStorage.setItem('pakel_banner_hidden', '1'); } catch(e) { console.warn('[catch]', e); }
+    try { localStorage.setItem('pakel_banner_hidden', '1'); } catch(e) {}
     if (typeof soundClick === 'function') soundClick();
 }
 
@@ -4941,7 +4611,7 @@ function generateSertifikat(order) {
         ctx.font = 'bold 38px Arial';
         ctx.fillText(namaUser, 450, 280);
         var chatId = '';
-        try { chatId = safeGetStorage('chat_id_apk') || safeGetStorage('chat_id') || '-'; } catch(e) { console.warn('[catch]', e); }
+        try { chatId = safeGetStorage('chat_id_apk') || safeGetStorage('chat_id') || '-'; } catch(e) {}
         ctx.fillStyle = '#9CA3AF';
         ctx.font = '14px Arial';
         ctx.fillText('ID: ' + chatId, 450, 312);
@@ -5024,14 +4694,14 @@ var INBOX_LAST_READ_KEY = 'pakel_inbox_last_read';
 
 function _inboxReadKey() {
     var cid = '';
-    try { cid = localStorage.getItem('chat_id_apk') || localStorage.getItem('chat_id') || ''; } catch(e) { console.warn('[catch]', e); }
+    try { cid = localStorage.getItem('chat_id_apk') || localStorage.getItem('chat_id') || ''; } catch(e) {}
     return INBOX_LAST_READ_KEY + (cid ? '_' + cid : '');
 }
 function getInboxLastRead() {
     try { return parseInt(localStorage.getItem(_inboxReadKey()) || '0') || 0; } catch(e) { return 0; }
 }
 function setInboxLastRead(ts) {
-    try { localStorage.setItem(_inboxReadKey(), String(ts)); } catch(e) { console.warn('[catch]', e); }
+    try { localStorage.setItem(_inboxReadKey(), String(ts)); } catch(e) {}
 }
 
 function getInboxChatId() {
@@ -5056,7 +4726,7 @@ async function fetchInbox() {
             updateInboxBadge(unread);
             return _inboxCache;
         }
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
     return [];
 }
 
@@ -5239,7 +4909,7 @@ setTimeout(function() {
             _lastReport = now;
             _errCount++;
             var cid = '';
-            try { cid = localStorage.getItem('chat_id_apk') || localStorage.getItem('chat_id') || 'anon'; } catch(e) { console.warn('[catch]', e); }
+            try { cid = localStorage.getItem('chat_id_apk') || localStorage.getItem('chat_id') || 'anon'; } catch(e) {}
             fetch(API_URL + '/api/report-error', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -5250,21 +4920,21 @@ setTimeout(function() {
                     line: String(line || ''),
                     chat_id: cid
                 })
-            }).catch(function(e){ console.warn('[promise]', e); });
-        } catch(e) { console.warn('[catch]', e); }
+            }).catch(function(){});
+        } catch(e) {}
     }
 
     window.addEventListener('error', function(e) {
         try {
             reportError('JS_ERROR', e.message, e.filename, e.lineno, e.colno);
-        } catch(err) { console.warn('[catch]', err); }
+        } catch(err) {}
     });
 
     window.addEventListener('unhandledrejection', function(e) {
         try {
             var msg = (e.reason && e.reason.message) ? e.reason.message : String(e.reason || '');
             reportError('PROMISE_REJECT', msg, '', '', '');
-        } catch(err) { console.warn('[catch]', err); }
+        } catch(err) {}
     });
 
     setInterval(function() {
@@ -5272,7 +4942,7 @@ setTimeout(function() {
             if (_errCount > 0 && _errCount % 5 === 0) {
                 console.log('[SEC] ' + _errCount + ' errors logged');
             }
-        } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
     }, 60000);
 
     // FIX #5: expose reportError ke window biar Security Layer v3 bisa panggil
@@ -5311,7 +4981,7 @@ function checkAdminBtn() {
                 isAdmin = true;
             }
         }
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
     if (isAdmin) {
         btn.classList.add('show');
         btn.style.display = 'flex';
@@ -5325,7 +4995,7 @@ function checkAdminBtn() {
                 localStorage.removeItem('pakel_admin_token');
                 localStorage.removeItem('pakel_admin_expire');
             }
-        } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
     }
 }
 
@@ -5338,7 +5008,7 @@ function openAdminLogin() {
     try {
         savedToken = localStorage.getItem('pakel_admin_token');
         savedExpire = parseInt(localStorage.getItem('pakel_admin_expire') || '0');
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
     
     // 2. Kalau token ada + belum expired → auto-login
     if (savedToken && savedExpire > Date.now()) {
@@ -5354,7 +5024,7 @@ function openAdminLogin() {
         try {
             localStorage.removeItem('pakel_admin_token');
             localStorage.removeItem('pakel_admin_expire');
-        } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
     }
     
     // 4. Kalau udah ada token di memori → langsung buka
@@ -5417,7 +5087,7 @@ async function submitAdminLogin() {
                 localStorage.setItem('pakel_admin_token', j.token);
                 var exp = Date.now() + ((j.expire_in || 604800) * 1000);
                 localStorage.setItem('pakel_admin_expire', String(exp));
-            } catch(e) { console.warn('[catch]', e); }
+            } catch(e) {}
             status.innerHTML = '<span style="color:#10B981;">✅ Login berhasil!</span>';
             if (typeof soundVoucher === 'function') soundVoucher();
             setTimeout(function() { openAdminPanel(); }, 500);
@@ -5443,8 +5113,7 @@ async function openAdminPanel() {
     _adminTimer = setInterval(function() {
         if (document.hidden) return;
         var m = document.getElementById('adminModal');
-        var _bc = document.getElementById('adminBcInput');
-        if (m && m.classList.contains('show') && _adminTab === 'orders' && !(_bc && _bc.value) && !(document.activeElement && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName))) {
+        if (m && m.classList.contains('show')) {
             refreshAdminDashboard(false);
         }
     }, 15000);
@@ -5659,7 +5328,7 @@ function adminLogout() {
     try {
         localStorage.removeItem('pakel_admin_token');
         localStorage.removeItem('pakel_admin_expire');
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
     closeAdminModal();
     showToast('🚪 Logout dari admin panel', 'info', 3000);
     console.log('[ADMIN] Logout — token dibersihkan');
@@ -5706,7 +5375,7 @@ async function renderFlashsaleTab(content) {
         var r = await safeFetch(API_URL + '/api/admin/flashsale', { headers: { 'X-Admin-Token': _adminToken } });
         var j = await safeJson(r);
         if (j && j.status === 'OK') status = j;
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
     var html = '<div class="admin-section-title">⚡ FLASHSALE</div>';
     if (status.aktif) {
         var jam = Math.floor(status.sisa / 3600);
@@ -5721,7 +5390,7 @@ async function renderFlashsaleTab(content) {
         html += '<button class="admin-stop-btn" onclick="adminStopFlashsale()">🛑 STOP FLASHSALE</button>';
     } else {
         html += '<div class="admin-form-row">';
-        html += '<input class="admin-input" id="fsDiskon" type="number" placeholder="Diskon % (1-50)" min="1" max="50">';
+        html += '<input class="admin-input" id="fsDiskon" type="number" placeholder="Diskon % (1-90)" min="1" max="90">';
         html += '<input class="admin-input" id="fsDurasi" type="number" placeholder="Durasi (jam)" min="1" max="24">';
         html += '</div>';
         html += '<button class="admin-execute-btn" onclick="adminExecuteFlashsale()">⚡ EXECUTE FLASHSALE</button>';
@@ -5736,7 +5405,7 @@ async function renderFlashsaleTab(content) {
             var remaining = window._fsTimerData.sisa - elapsed;
             var el = document.getElementById('fsTimer');
             if (!el) { clearInterval(window._fsTimerInt); return; }
-            if (remaining <= 0) { clearInterval(window._fsTimerInt); renderFlashsaleTab(document.getElementById('adminTabBody')); return; }
+            if (remaining <= 0) { clearInterval(window._fsTimerInt); renderFlashsaleTab(document.getElementById('adminContent')); return; }
             var h = Math.floor(remaining / 3600);
             var m = Math.floor((remaining % 3600) / 60);
             var s = remaining % 60;
@@ -5749,7 +5418,7 @@ async function adminExecuteFlashsale() {
     if (!_adminToken) return;
     var diskon = parseInt(document.getElementById('fsDiskon').value || '0');
     var durasi = parseInt(document.getElementById('fsDurasi').value || '0');
-    if (diskon < 1 || diskon > 50) { showToast('⚠️ Diskon 1-50%', 'warning', 3000); return; }
+    if (diskon < 1 || diskon > 90) { showToast('⚠️ Diskon 1-90%', 'warning', 3000); return; }
     if (durasi < 1 || durasi > 24) { showToast('⚠️ Durasi 1-24 jam', 'warning', 3000); return; }
     var konf = await showConfirmModal({
         title: '⚡ Aktifkan Flashsale?',
@@ -5767,7 +5436,7 @@ async function adminExecuteFlashsale() {
         if (j && j.status === 'OK') {
             if (typeof soundVoucher === 'function') soundVoucher();
             showToast('✅ Flashsale aktif: ' + diskon + '%', 'success', 3000);
-            setTimeout(function() { renderFlashsaleTab(document.getElementById('adminTabBody')); }, 800);
+            setTimeout(function() { renderFlashsaleTab(document.getElementById('adminContent')); }, 800);
         } else {
             showToast('❌ ' + (j && j.message ? j.message : 'Gagal'), 'error', 3000);
         }
@@ -5791,7 +5460,7 @@ async function adminStopFlashsale() {
         if (j && j.status === 'OK') {
             if (window._fsTimerInt) clearInterval(window._fsTimerInt);
             showToast('🛑 Flashsale dihentikan', 'info', 3000);
-            setTimeout(function() { renderFlashsaleTab(document.getElementById('adminTabBody')); }, 500);
+            setTimeout(function() { renderFlashsaleTab(document.getElementById('adminContent')); }, 500);
         }
     } catch(e) { showToast('⚠️ Koneksi error', 'error', 3000); }
 }
@@ -5825,7 +5494,7 @@ async function renderVoucherTab(content) {
         } else {
             html += '<div class="admin-empty">Belum ada voucher aktif</div>';
         }
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
     content.innerHTML = html;
 }
 
@@ -5854,7 +5523,7 @@ async function adminBuatVoucher() {
         if (j && j.status === 'OK') {
             if (typeof soundVoucher === 'function') soundVoucher();
             showToast('✅ Voucher ' + kode + ' dibuat, BC diproses ke ' + j.total + ' user', 'success', 5000);
-            setTimeout(function() { renderVoucherTab(document.getElementById('adminTabBody')); }, 800);
+            setTimeout(function() { renderVoucherTab(document.getElementById('adminContent')); }, 800);
         } else {
             showToast('❌ ' + (j && j.message ? j.message : 'Gagal'), 'error', 3000);
         }
@@ -5878,7 +5547,7 @@ async function adminHapusVoucher(kode) {
         var j = await safeJson(r);
         if (j && j.status === 'OK') {
             showToast('✅ Voucher dihapus', 'success', 3000);
-            setTimeout(function() { renderVoucherTab(document.getElementById('adminTabBody')); }, 500);
+            setTimeout(function() { renderVoucherTab(document.getElementById('adminContent')); }, 500);
         } else {
             showToast('❌ ' + (j && j.message ? j.message : 'Gagal'), 'error', 3000);
         }
@@ -6014,7 +5683,7 @@ function bindUserEvents() {
 }
 
 async function adminEditPoin(uid, oldPoin) {
-    var input = await showInputModal('Set Poin', 'User ' + uid + ' - poin sekarang: ' + oldPoin, 'Poin baru (0 = kosongkan)', 'numeric');
+    var input = prompt('Set poin untuk ' + uid + '\n\nPoin sekarang: ' + oldPoin + '\n\nMasukkan poin baru (0 = kosongkan):', oldPoin);
     if (input === null) return;
     var poin = parseInt(input);
     if (isNaN(poin) || poin < 0) { showToast('⚠️ Poin harus angka >= 0', 'warning', 3000); return; }
@@ -6134,7 +5803,7 @@ function bindPaketEvents() {
 
 async function adminEditPaket(kode, field, oldVal) {
     var label = field === 'harga' ? 'Harga (Rp)' : 'Poin';
-    var input = await showInputModal('Edit ' + label, kode + ' - nilai sekarang: ' + oldVal, 'Nilai baru', 'numeric');
+    var input = prompt('Edit ' + label + ' paket:\n' + kode + '\n\nNilai sekarang: ' + oldVal, oldVal);
     if (input === null) return;
     var val = parseInt(input);
     if (isNaN(val) || val < 0) { showToast('⚠️ Harus angka >= 0', 'warning', 3000); return; }
@@ -6300,7 +5969,7 @@ function _getOrdersNotifMap() {
     } catch(e) { return {}; }
 }
 function _saveOrdersNotifMap(map) {
-    try { safeSetStorage(_lastSeenOrdersKey, JSON.stringify(map)); } catch(e) { console.warn('[catch]', e); }
+    try { safeSetStorage(_lastSeenOrdersKey, JSON.stringify(map)); } catch(e) {}
 }
 
 /* FIX v4.1: race lock — biar gak double fetch */
@@ -6311,7 +5980,7 @@ var ORDER_NOTIF_SEEN_KEY = 'pakel_order_notif_seen_v2';
 
 function _seenKeyForUser() {
     var cid = '';
-    try { cid = localStorage.getItem('chat_id_apk') || localStorage.getItem('chat_id') || ''; } catch(e) { console.warn('[catch]', e); }
+    try { cid = localStorage.getItem('chat_id_apk') || localStorage.getItem('chat_id') || ''; } catch(e) {}
     return ORDER_NOTIF_SEEN_KEY + (cid ? '_' + cid : '');
 }
 
@@ -6326,7 +5995,7 @@ function _getSeenOrderResi() {
             var arr = JSON.parse(raw);
             if (!Array.isArray(arr)) continue;
             for (var i = 0; i < arr.length; i++) map[arr[i]] = 1;
-        } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
     }
     return map;
 }
@@ -6394,8 +6063,8 @@ async function checkOrderNotifOnStart() {
             safeFetch(API_URL + '/api/order/seen', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ chat_id: cid, resi: target.resi })
-            }).catch(function(e){ console.warn('[promise]', e); });
-        } catch(e) { console.warn('[catch]', e); }
+            }).catch(function() {});
+        } catch(e) {}
         console.log('[ORDER-NOTIF] Mark seen: ' + target.resi + ' — save=' + saveOk);
 
         _orderNotifChecking = false;
@@ -6410,7 +6079,7 @@ async function checkOrderNotifOnStart() {
         }, 500);
 
         /* Hapus key legacy biar gak konflik */
-        try { localStorage.removeItem('pakel_last_seen_orders'); } catch(e) { console.warn('[catch]', e); }
+        try { localStorage.removeItem('pakel_last_seen_orders'); } catch(e) {}
     } catch(e) {
         console.error('[ORDER-NOTIF] Error:', e);
         _orderNotifChecking = false;
@@ -6490,7 +6159,7 @@ function closeOrderNotif() {
         if (cur && cur.id === 'page-riwayat-list') {
             if (typeof loadRiwayatList === 'function') loadRiwayatList();
         }
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
 }
 
 function buildOrderTemplate(order) {
@@ -6518,7 +6187,7 @@ function copyOrderTemplate(resi) {
                     var t = buildOrderTemplate(order);
                     copyText(t, 'Template Klaim');
                 }
-            } catch(e) { console.warn('[catch]', e); }
+            } catch(e) {}
         })();
         return;
     }
@@ -6620,7 +6289,6 @@ function forceLoginNow() {
         localStorage.removeItem('chat_id');
         localStorage.removeItem('pakel_session_start');
         localStorage.removeItem('pakel_welcome_shown');
-        localStorage.removeItem('pakel_session_token');
         // FIX #10: clear pending order biar gak nyasar ke sesi lama
         Object.keys(localStorage).forEach(function(k) {
             if (k.indexOf('pending_order_') === 0) localStorage.removeItem(k);
@@ -6633,7 +6301,7 @@ function forceLoginNow() {
         localStorage.removeItem('pakel_last_seen_orders');
         /* FIX: JANGAN hapus 'pakel_order_notif_seen_v2' — dulu dihapus di sini sehingga setelah login
            ulang popup ACC/TOLAK order lama muncul lagi. Status dilihat juga disimpan di server. */
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
     console.log('[AUTH] Force login — reload');
     location.reload();
 }
@@ -6670,7 +6338,7 @@ function _clearPendingOrderLocal(kode) {
     var p = JSON.parse(localStorage.getItem('pakel_pending_orders') || '{}');
     delete p[kode];
     localStorage.setItem('pakel_pending_orders', JSON.stringify(p));
-  } catch(e) { console.warn('[catch]', e); }
+  } catch (e) {}
 }
 
 async function _performUpload(file, resi) {
@@ -6739,35 +6407,56 @@ function showPendingOrderModal(order) {
   document.body.appendChild(modal);
 }
 
-async function lanjutBayarPending(resi) {
-  var pm = document.getElementById('pendingOrderModal');
-  if (pm) pm.remove();
+function lanjutBayarPending(resi) {
+  var m = document.getElementById('pendingOrderModal');
+  if (m) m.remove();
+  var cid = safeGetStorage('chat_id');
+  // 1. Dari localStorage pakel_pending_orders
   try {
-    var cid = safeGetStorage('chat_id_apk') || safeGetStorage('chat_id');
-    if (!resi && cid) {
-      var rp = await safeFetch(API_URL + '/api/cek-pending?chat_id=' + encodeURIComponent(cid));
-      var jp = await safeJson(rp);
-      if (jp && jp.pending && jp.pending.length > 0) resi = jp.pending[0].resi;
-    }
-    if (!resi) { showToast('Tidak ada pesanan pending', 'warning', 3000); return; }
-    var r = await safeFetch(API_URL + '/api/cek-resi?resi=' + encodeURIComponent(resi));
-    var j = await safeJson(r);
-    if (!j || !j.order) { showToast('Pesanan tidak ditemukan', 'warning', 3000); return; }
-    var o = j.order;
-    if (o.status === 'BERHASIL' || o.status === 'DITOLAK') {
-      showOrderNotif(o.status === 'BERHASIL' ? 'acc' : 'reject', o);
+    var p = JSON.parse(localStorage.getItem('pakel_pending_orders') || '{}');
+    var found = null;
+    Object.keys(p).forEach(function(k) {
+      if ((p[k].resi === resi) || (k === resi)) found = p[k];
+    });
+    if (found && typeof showInvoice === 'function') {
+      showInvoice({ resi: found.resi, paket: found.paket, harga_final_str: found.harga, harga: found.harga, payment_method: found.payment_method || 'TRANSFER' });
+      if (typeof startOrderPolling === 'function') startOrderPolling(found.resi);
       return;
     }
-    if (o.status !== 'PENDING') { showToast('Status pesanan: ' + o.status, 'info', 4000); return; }
-    if ((o.metode || '') === 'POIN') {
-      showPendingPoinModal({ resi: o.resi, paket: o.paket, harga_final_str: o.harga, saldo_poin_sisa: null });
-    } else {
-      showInvoice({ resi: o.resi, paket: o.paket, harga_final_str: o.harga, harga: o.harga, payment_method: o.metode || 'TRANSFER', ts: o.ts || 0 });
-    }
-    startOrderPolling(o.resi);
-  } catch (e) {
-    console.warn('[lanjutBayarPending]', e);
-    showToast('Gagal memuat invoice, coba lagi', 'error', 3000);
+  } catch(e) {}
+  // 2. Fetch dari API pakai resi
+  if (resi && typeof safeFetch === 'function') {
+    safeFetch(API_URL + '/api/cek-resi?resi=' + encodeURIComponent(resi))
+      .then(function(r) { return r.json(); })
+      .then(function(j) {
+        if (j && j.order && j.order.status === 'PENDING' && typeof showInvoice === 'function') {
+          showInvoice({ resi: j.order.resi, paket: j.order.paket, harga_final_str: j.order.harga, harga: j.order.harga, payment_method: j.order.metode || 'TRANSFER' });
+          if (typeof startOrderPolling === 'function') startOrderPolling(j.order.resi);
+        } else if (j && j.order && (j.order.status === 'BERHASIL' || j.order.status === 'DITOLAK')) {
+          if (typeof showOrderNotif === 'function') showOrderNotif(j.order.status === 'BERHASIL' ? 'acc' : 'reject', j.order);
+        } else {
+          if (typeof showToast === 'function') showToast('Pesanan tidak ditemukan', 'warning', 3000);
+        }
+      })
+      .catch(function() {
+        if (typeof showToast === 'function') showToast('Gagal memuat invoice', 'error', 3000);
+      });
+    return;
+  }
+  // 3. Fallback: cek-pending pakai chat_id
+  if (cid && typeof safeFetch === 'function') {
+    safeFetch(API_URL + '/api/cek-pending?chat_id=' + encodeURIComponent(cid))
+      .then(function(r) { return r.json(); })
+      .then(function(j) {
+        if (j && j.pending && j.pending.length > 0) {
+          var pd = j.pending[0];
+          if (typeof showInvoice === 'function') {
+            showInvoice({ resi: pd.resi, paket: pd.paket, harga_final_str: pd.harga, harga: pd.harga, payment_method: 'TRANSFER' });
+            if (typeof startOrderPolling === 'function') startOrderPolling(pd.resi);
+          }
+        }
+      })
+      .catch(function() {});
   }
 }
 
@@ -6819,7 +6508,7 @@ console.log('[PAKELSTORE] Patch 6 fitur aktif');
 
 /* ===== FIX P2: MODAL MENUNGGU ACC POIN (v2 clean) ===== */
 function showPendingPoinModal(order) {
-    try { safeSetStorage('pakel_open_poin_modal', JSON.stringify(order)); } catch(e) { console.warn('[catch]', e); }
+    try { safeSetStorage('pakel_open_poin_modal', JSON.stringify(order)); } catch(e) {}
     var old = document.getElementById('pendingPoinModal');
     if (old) old.remove();
     var modal = document.createElement('div');
@@ -6881,25 +6570,24 @@ function showPendingPoinModal(order) {
         _errTimestamps = _errTimestamps.filter(function(t) { return now - t < _ERROR_WINDOW_MS; });
         _errTimestamps.push(now);
         if (_errTimestamps.length >= _MAX_ERRORS_IN_WINDOW) {
-            if (typeof window.isAnyOverlayActive === 'function' && window.isAnyOverlayActive()) { console.warn('[SEC-1] reload ditahan, overlay aktif'); _errTimestamps = []; return; }
             _reloadGuard = true;
             console.warn('[SEC-1] Error rate tinggi, auto-reload...');
-            try { safeSetStorage('pakel_last_crash', String(now)); } catch(e) { console.warn('[catch]', e); }
-            setTimeout(function() { try { location.reload(); } catch(e) { console.warn('[catch]', e); } }, 2000);
+            try { safeSetStorage('pakel_last_crash', String(now)); } catch(e) {}
+            setTimeout(function() { try { location.reload(); } catch(e) {} }, 2000);
         }
     }
 
     window.addEventListener('error', function(e) {
-        try { _checkErrorRate(); } catch(err) { console.warn('[catch]', err); }
+        try { _checkErrorRate(); } catch(err) {}
         try {
             if (typeof reportError === 'function') {
                 reportError('JS_ERROR', e.message, e.filename, e.lineno, e.colno);
             }
-        } catch(err) { console.warn('[catch]', err); }
+        } catch(err) {}
     });
 
     window.addEventListener('unhandledrejection', function(e) {
-        try { _checkErrorRate(); } catch(err) { console.warn('[catch]', err); }
+        try { _checkErrorRate(); } catch(err) {}
     });
 
     // ============ LAPISAN 2: RATE LIMIT CLICK ============
@@ -6930,7 +6618,7 @@ function showPendingPoinModal(order) {
                 return false;
             }
             _lastClick[id] = now;
-        } catch(err) { console.warn('[catch]', err); }
+        } catch(err) {}
     }, true);
 
     // ============ LAPISAN 3: DEVICE FINGERPRINT ============
@@ -6967,7 +6655,7 @@ function showPendingPoinModal(order) {
         } else {
             console.log('[SEC-3] Device FP OK: ' + _myFP);
         }
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
 
     // ============ LAPISAN 4: AUTO-CLEANUP ============
     function _cleanupOldData() {
@@ -6984,14 +6672,14 @@ function showPendingPoinModal(order) {
                         localStorage.removeItem(keysToCheck[i]);
                         console.log('[SEC-4] Cleanup: ' + keysToCheck[i]);
                     }
-                } catch(e) { console.warn('[catch]', e); }
+                } catch(e) {}
             }
             // Buang last_crash lama
             var lastCrash = safeGetStorage('pakel_last_crash');
             if (lastCrash && (now - parseInt(lastCrash)) > 24 * 60 * 60 * 1000) {
                 localStorage.removeItem('pakel_last_crash');
             }
-        } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
     }
     setTimeout(_cleanupOldData, 5000);
     setInterval(_cleanupOldData, 3600000); // tiap 1 jam
@@ -7015,7 +6703,7 @@ function showPendingPoinModal(order) {
                 console.log('[SEC-5] Watchdog: cek kesehatan aplikasi');
                 _watchdogLastBeat = Date.now();
             }
-        } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
     }, 60000);
 
     // ============ LAPISAN 6: GLOBAL TRY-CATCH WRAPPER ============
@@ -7030,13 +6718,13 @@ function showPendingPoinModal(order) {
                     return orig.apply(this, arguments);
                 } catch(e) {
                     console.error('[SEC-6] ' + fnName + ' error:', e);
-                    try { showToast('⚠️ Terjadi error, coba lagi', 'error', 3000); } catch(err) { console.warn('[catch]', err); }
+                    try { showToast('⚠️ Terjadi error, coba lagi', 'error', 3000); } catch(err) {}
                     return null;
                 }
             };
             wrapped._pakelWrapped = true;
             window[fnName] = wrapped;
-        } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
     }
 
     setTimeout(function() {
@@ -7062,7 +6750,7 @@ function showPendingPoinModal(order) {
                     localStorage.removeItem('chat_id_apk');
                     localStorage.removeItem('chat_id');
                     localStorage.removeItem('pakel_session_start');
-                } catch(e) { console.warn('[catch]', e); }
+                } catch(e) {}
             }
             // Session > 8 hari → expired
             if (sessionStart) {
@@ -7073,10 +6761,10 @@ function showPendingPoinModal(order) {
                         localStorage.removeItem('chat_id_apk');
                         localStorage.removeItem('chat_id');
                         localStorage.removeItem('pakel_session_start');
-                    } catch(e) { console.warn('[catch]', e); }
+                    } catch(e) {}
                 }
             }
-        } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
     }
     setTimeout(_integrityCheck, 3000);
 
@@ -7112,7 +6800,7 @@ function showPendingPoinModal(order) {
                         }
                     }
                 });
-            } catch(e) { console.warn('[catch]', e); }
+            } catch(e) {}
         });
         observer.observe(_offlineEl, { attributes: true });
     }
@@ -7182,7 +6870,7 @@ function showAntiScamBanner() {
         var el = document.getElementById('antiScamBanner');
         if (!el) { console.warn('[banner] element gak ada'); return; }
         if (el.classList.contains('show')) return;
-        try { if (sessionStorage.getItem('pakel_banner_hidden')) { console.log('[banner] skip — udah tampil sesi ini'); return; } } catch(e) { console.warn('[catch]', e); }
+        try { if (sessionStorage.getItem('pakel_banner_hidden')) { console.log('[banner] skip — udah tampil sesi ini'); return; } } catch(e) {}
         if (_bannerWaiting) { console.log('[banner] skip — masih nunggu'); return; }
 
         if (isAnyOverlayActive()) {
@@ -7212,7 +6900,7 @@ function showAntiScamBanner() {
             setTimeout(function() {
                 el.classList.remove('show');
                 el.classList.remove('slide-out');
-                try { sessionStorage.setItem('pakel_banner_hidden', '1'); } catch(e) { console.warn('[catch]', e); }
+                try { sessionStorage.setItem('pakel_banner_hidden', '1'); } catch(e) {}
             }, 450);
         }, 7000);
     } catch(e) { console.warn('[banner]', e); }
@@ -7229,9 +6917,9 @@ function checkBanner() {
                 el.classList.remove('show');
                 el.classList.remove('slide-out');
             }
-        } catch(e) { console.warn('[catch]', e); }
-        try { localStorage.removeItem('pakel_banner_hidden'); } catch(e) { console.warn('[catch]', e); }
-    } catch(e) { console.warn('[catch]', e); }
+        } catch(e) {}
+        try { localStorage.removeItem('pakel_banner_hidden'); } catch(e) {}
+    } catch(e) {}
 }
 window.checkBanner = checkBanner;
 
@@ -7375,7 +7063,6 @@ async function execAdminCmd(cmdArg) {
             cmdLog('  /block USERID         \u2192 Block user', '#B0B7C3');
             cmdLog('  /unblock USERID       \u2192 Unblock user', '#B0B7C3');
             cmdLog('  /blocklist            \u2192 Liat user ter-block', '#B0B7C3');
-            cmdLog('  /kick USERID          \u2192 Keluarkan semua sesi login APK user', '#B0B7C3');
             cmdLog('');
             cmdLog('\uD83D\uDCCA STATISTIK', '#FBBF24');
             cmdLog('  /stats                \u2192 Statistik hari ini', '#B0B7C3');
@@ -7437,7 +7124,7 @@ async function execAdminCmd(cmdArg) {
         if (head === '/flash') {
             var diskon = parseInt(parts[1] || '0');
             var durasi = parseInt(parts[2] || '0');
-            if (diskon < 1 || diskon > 50 || durasi < 1 || durasi > 24) { cmdLog('\u274C Format: /flash DISKON(1-50) DURASI(1-24)', '#EF4444'); return; }
+            if (diskon < 1 || diskon > 90 || durasi < 1 || durasi > 24) { cmdLog('\u274C Format: /flash DISKON(1-90) DURASI(1-24)', '#EF4444'); return; }
             var r = await safeFetch(API_URL + '/api/admin/flashsale', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Token': _adminToken }, body: JSON.stringify({ diskon: diskon, durasi: durasi }) });
             var j = await safeJson(r);
             if (j && j.status === 'OK') cmdLog('\u2705 Flash sale aktif: ' + diskon + '% / ' + durasi + ' jam', '#10B981');
@@ -7608,17 +7295,6 @@ async function execAdminCmd(cmdArg) {
             return;
         }
 
-        // ===== KICK SESI LOGIN APK =====
-        if (head === '/kick') {
-            var kuid = (parts[1] || '').trim();
-            if (!kuid) { cmdLog('\u274C Format: /kick USERID', '#EF4444'); return; }
-            var rk = await safeFetch(API_URL + '/api/admin/kick-session', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Admin-Token': _adminToken }, body: JSON.stringify({ chat_id: kuid }) });
-            var jk = await safeJson(rk);
-            if (jk && jk.status === 'OK') cmdLog('\u2705 ' + jk.removed + ' sesi login ' + kuid + ' dihapus', '#10B981');
-            else cmdLog('\u274C ' + (jk && jk.message ? jk.message : 'Gagal'), '#EF4444');
-            return;
-        }
-
         // ===== STATS =====
         if (head === '/stats') {
             var r = await safeFetch(API_URL + '/api/admin/stats', { headers: { 'X-Admin-Token': _adminToken } });
@@ -7704,7 +7380,7 @@ async function adminCreatePaket() {
                 fetchPaketFromAPI().then(function() {
                     if (typeof renderHomePaket === 'function') renderHomePaket();
                     if (typeof renderKatalogPaket === 'function') renderKatalogPaket();
-                }).catch(function(e){ console.warn('[promise]', e); });
+                }).catch(function(){});
             }
         } else showToast('❌ ' + (j && j.message ? j.message : 'Gagal'), 'error', 6000);
     } catch(e) { showToast('⚠️ Koneksi error', 'error', 4000); }
@@ -7720,7 +7396,7 @@ async function renderSecurityTab(content) {
         var r = await safeFetch(API_URL + '/api/admin/blocked-users', { headers: { 'X-Admin-Token': _adminToken } });
         var j = await safeJson(r);
         if (j && j.status === 'OK' && Array.isArray(j.users)) blocked = j.users;
-    } catch(e) { console.warn('[catch]', e); }
+    } catch(e) {}
 
     var html = '';
     html += '<div class="admin-section-title">🛡️ SECURITY DASHBOARD</div>';
@@ -7800,7 +7476,7 @@ function getTierProgressDetail(totalOrder) {
                     '<div style="height:8px; background:rgba(139,92,246,0.2); border-radius:4px; overflow:hidden; margin-bottom:8px;"><div style="height:100%; width:' + prog.progress + '%; background:linear-gradient(90deg,#8B5CF6,#06B6D4); transition:width 0.5s;"></div></div>' +
                     '<div style="font-size:11px; color:#9CA3AF; text-align:center;">' + nextText + '</div>';
                 info.appendChild(extra);
-            } catch(e) { console.warn('[catch]', e); }
+            } catch(e) {}
         }, 500);
     };
 })();
@@ -7831,8 +7507,8 @@ function showKuponBannerIfAvailable() {
                     if (fb && fb.parentNode) fb.parentNode.insertBefore(banner, fb.nextSibling);
                     else home.insertBefore(banner, home.firstChild);
                 }
-            }).catch(function(e){ console.warn('[promise]', e); });
-    } catch(e) { console.warn('[catch]', e); }
+            }).catch(function(){});
+    } catch(e) {}
 }
 window.showKuponBannerIfAvailable = showKuponBannerIfAvailable;
 setTimeout(showKuponBannerIfAvailable, 4000);
@@ -7864,7 +7540,7 @@ setTimeout(showKuponBannerIfAvailable, 4000);
                     }, 1500);
                 }
                 safeSetStorage('pakel_last_tier_' + cid, cur);
-            } catch(e) { console.warn('[catch]', e); }
+            } catch(e) {}
         };
     }
 })();

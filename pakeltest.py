@@ -1,3 +1,4 @@
+import sys
 import telebot
 import fcntl
 import contextlib
@@ -10,6 +11,7 @@ import os
 import urllib.parse
 import hashlib
 import shutil
+import tempfile
 from datetime import datetime, timezone, timedelta
 
 # ==== TAMBAHAN UNTUK APK API ====
@@ -88,7 +90,7 @@ LUCKY_DRAW_HADIAH = [
 TIER_BRONZE   = ("🥉 Bronze",   0,  4,   1.0, 0)
 TIER_SILVER   = ("🥈 Silver",   5,  14,  1.2, 5)
 TIER_GOLD     = ("🥇 Gold",     15, 29,  1.5, 10)
-TIER_PLATINUM = ("💎 Platinum", 30, 9999, 2.0, 15)
+TIER_PLATINUM = ("👑 Mythic VIP", 30, 9999, 2.0, 15)
 
 STOCK_THRESHOLD_RESTOCK = 20
 STOCK_RESTOCK_MIN = 150
@@ -113,7 +115,7 @@ F_ADMINS = os.path.join(DATA_DIR, "admins.txt")
 F_ERRORLOG = os.path.join(DATA_DIR, "error.log")
 F_STOCKS = os.path.join(DATA_DIR, "stocks.txt")
 F_LASTSEEN = os.path.join(DATA_DIR, "last_seen.txt")
-F_SPINLOG = os.path.join(DATA_DIR, "spin_log.txt")
+F_SPINLOG = os.path.join(DATA_DIR, "draw_cooldown.txt")   # 1 database dengan APK
 F_VOUCHERS = os.path.join(DATA_DIR, "vouchers.txt")
 F_USER_VOUCHER = os.path.join(DATA_DIR, "user_voucher.txt")
 F_SUSPICIOUS = os.path.join(DATA_DIR, "suspicious_log.txt")
@@ -162,7 +164,8 @@ from shared_locks import (
     orders_lock, points_lock, stocks_lock, referrals_lock, users_lock, user_voucher_lock,
     vouchers_lock as voucher_lock, coupons_lock as coupon_lock,
 )
-from shared_locks import sessions_lock
+from shared_locks import sessions_lock, spin_lock, draw_status_text, migrate_draw_file, wib_long
+migrate_draw_file()
 import functools
 import html as _html
 
@@ -193,10 +196,71 @@ def _rp(n):
         return str(n)
 
 
+
+
+@contextlib.contextmanager
+def safe_write_file(path, mode="w", encoding="utf-8"):
+    """Atomic file writer. Supports text/binary write and append modes.
+
+    Data is written to a temporary file in the destination directory, flushed and
+    fsynced, then committed with os.replace(). Append mode copies the old content
+    into the temporary file before appending, so readers never observe partial data.
+    """
+    if mode not in ("w", "a", "wb", "ab"):
+        raise ValueError("safe_write_file hanya mendukung mode w/a/wb/ab")
+    path = os.fspath(path)
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(directory, exist_ok=True)
+    binary = "b" in mode
+    fd, tmp_path = tempfile.mkstemp(prefix=".pakel-write-", suffix=".tmp", dir=directory)
+    file_obj = None
+    try:
+        if mode.startswith("a") and os.path.exists(path):
+            with open(path, "rb") as old_file, os.fdopen(fd, "wb") as tmp_file:
+                shutil.copyfileobj(old_file, tmp_file)
+                tmp_file.flush()
+                os.fsync(tmp_file.fileno())
+            fd = None
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_APPEND)
+        kwargs = {} if binary else {"encoding": encoding}
+        file_mode = "ab" if binary and mode.startswith("a") else (
+            "wb" if binary else ("a" if mode.startswith("a") else "w")
+        )
+        file_obj = os.fdopen(fd, file_mode, **kwargs)
+        fd = None
+        yield file_obj
+        file_obj.flush()
+        try:
+            os.fsync(file_obj.fileno())
+        except OSError:
+            pass
+        file_obj.close()
+        file_obj = None
+        os.replace(tmp_path, path)
+    except Exception:
+        if file_obj is not None:
+            try:
+                file_obj.close()
+            except Exception:
+                pass
+        raise
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+
+
 def _write_lines_atomic(path, lines):
     """Tulis ulang file secara atomik (tmp + os.replace)."""
     tmp = path + ".tmp." + str(threading.get_ident())
-    with open(tmp, "w", encoding="utf-8") as f:
+    with safe_write_file(tmp, "w", encoding="utf-8") as f:
         f.writelines(lines)
         f.flush()
         try:
@@ -259,7 +323,7 @@ MASTER_PAKET = {
 
 def log_error(context, e):
     try:
-        with open(F_ERRORLOG, "a", encoding="utf-8") as f:
+        with safe_write_file(F_ERRORLOG, "a", encoding="utf-8") as f:
             f.write(f"{datetime.now(WIB).strftime('%d-%m-%Y %H:%M:%S')} | {context} | {e}\n")
     except Exception:
         pass
@@ -276,7 +340,7 @@ def ban_user(chat_id):
     try:
         if is_banned(chat_id):
             return
-        with open(F_BANNED, "a", encoding="utf-8") as f:
+        with safe_write_file(F_BANNED, "a", encoding="utf-8") as f:
             f.write(f"{chat_id}\n")
     except Exception as e:
         log_error("ban_user", e)
@@ -285,7 +349,7 @@ def unban_user(chat_id):
     try:
         with open(F_BANNED, "r", encoding="utf-8") as f:
             rows = [line.strip() for line in f if line.strip() and line.strip() != str(chat_id)]
-        with open(F_BANNED, "w", encoding="utf-8") as f:
+        with safe_write_file(F_BANNED, "w", encoding="utf-8") as f:
             f.write("\n".join(rows) + ("\n" if rows else ""))
     except FileNotFoundError:
         pass
@@ -350,7 +414,7 @@ def set_user_last_tier(chat_id, tier_label):
                             rows.append(line.strip() + "\n")
         if not updated:
             rows.append(f"{chat_id_str}|{tier_label}\n")
-        with open(F_LASTTIER, "w", encoding="utf-8") as f:
+        with safe_write_file(F_LASTTIER, "w", encoding="utf-8") as f:
             f.writelines(rows)
     except Exception as e:
         log_error("set_user_last_tier", e)
@@ -462,7 +526,7 @@ def cleanup_old_logs():
                     else:
                         new_lines.append(line)
                 if len(new_lines) < len(lines):
-                    with open(F_POINTLOG, "w", encoding="utf-8") as f:
+                    with safe_write_file(F_POINTLOG, "w", encoding="utf-8") as f:
                         f.writelines(new_lines)
             except Exception as _e:
                 log_error("ignored", _e)
@@ -494,7 +558,7 @@ def get_active_flashsale():
 def set_flashsale(diskon, durasi_jam):
     try:
         expired_ts = int(time.time()) + (durasi_jam * 3600)
-        with open(F_FLASHSALE, "w", encoding="utf-8") as f:
+        with safe_write_file(F_FLASHSALE, "w", encoding="utf-8") as f:
             f.write(f"{diskon}|{expired_ts}")
     except Exception as e:
         log_error("set_flashsale", e)
@@ -518,7 +582,7 @@ def broadcast_flashsale(diskon, durasi_jam):
         f"🔥 Diskon <b>{diskon}%</b> untuk SEMUA PAKET!\n"
         f"⏱️ Hanya berlaku <b>{durasi_jam} jam</b> ke depan!\n\n"
         "⚡ <i>Buruan checkout sebelum diskon berakhir!</i>\n\n"
-        f"🛒 Checkout sekarang: @{bot.get_me().username}"
+        f"🛒 Checkout sekarang: @{_bot_username()}"
     )
 
     success = 0
@@ -625,7 +689,7 @@ def notify_admin_order_will_expire():
 
         # Simpan log
         if new_reminded:
-            with open(reminded_file, "a", encoding="utf-8") as f:
+            with safe_write_file(reminded_file, "a", encoding="utf-8") as f:
                 for r in new_reminded:
                     f.write(f"{r}\n")
 
@@ -635,7 +699,7 @@ def notify_admin_order_will_expire():
                 with open(reminded_file, "r", encoding="utf-8") as f:
                     lines = [ln.strip() for ln in f if ln.strip()]
                 if len(lines) > 500:
-                    with open(reminded_file, "w", encoding="utf-8") as f:
+                    with safe_write_file(reminded_file, "w", encoding="utf-8") as f:
                         f.write("\n".join(lines[-500:]) + "\n")
         except Exception as _e:
             log_error("ignored", _e)
@@ -719,7 +783,7 @@ def remind_expiring_user_vouchers():
 
         # Simpan log remind
         if new_reminded:
-            with open(reminded_file, "a", encoding="utf-8") as f:
+            with safe_write_file(reminded_file, "a", encoding="utf-8") as f:
                 for k in new_reminded:
                     f.write(f"{k}\n")
     except Exception as e:
@@ -789,12 +853,12 @@ def save_proof_to_folder(chat_id_buyer, resi_code, file_id, user_caption=""):
         file_info = bot.get_file(file_id)
         downloaded = bot.download_file(file_info.file_path)
 
-        with open(fname, "wb") as f:
+        with safe_write_file(fname, "wb") as f:
             f.write(downloaded)
 
         # Simpan juga metadata ke file .txt
         meta_fname = f"{FOLDER_PROOFS}/{safe_resi}_{chat_id_buyer}.txt"
-        with open(meta_fname, "w", encoding="utf-8") as f:
+        with safe_write_file(meta_fname, "w", encoding="utf-8") as f:
             f.write(f"Resi: {resi_code}\n")
             f.write(f"Chat ID: {chat_id_buyer}\n")
             f.write(f"Caption: {user_caption}\n")
@@ -893,7 +957,7 @@ def ai_cs_reply(chat_id, user_message, user_name="Kak"):
 
 def mark_proof_used(proof_unique_id):
     try:
-        with open(F_USED_PROOFS, "a", encoding="utf-8") as f:
+        with safe_write_file(F_USED_PROOFS, "a", encoding="utf-8") as f:
             f.write(f"{proof_unique_id}\n")
     except Exception as e:
         log_error("mark_proof_used", e)
@@ -906,7 +970,7 @@ def mark_proof_used(proof_unique_id):
 def log_suspicious(chat_id, username, tipe, detail):
     try:
         now_str = datetime.now(WIB).strftime('%d-%m-%Y %H:%M:%S')
-        with open(F_SUSPICIOUS, "a", encoding="utf-8") as f:
+        with safe_write_file(F_SUSPICIOUS, "a", encoding="utf-8") as f:
             f.write(f"{now_str} | {chat_id} | @{username or '-'} | {tipe} | {detail}\n")
     except Exception as _e:
         log_error("ignored", _e)
@@ -923,7 +987,7 @@ def log_suspicious(chat_id, username, tipe, detail):
                             pass
         cid = str(chat_id)
         counters[cid] = counters.get(cid, 0) + 1
-        with open(F_SUSPICIOUS_COUNT, "w", encoding="utf-8") as f:
+        with safe_write_file(F_SUSPICIOUS_COUNT, "w", encoding="utf-8") as f:
             for k, v in counters.items():
                 f.write(f"{k}|{v}\n")
         if counters[cid] >= MAX_SUSPICIOUS_BEFORE_BAN:
@@ -958,7 +1022,7 @@ def reset_suspicious(chat_id):
                         except ValueError:
                             pass
         counters.pop(str(chat_id), None)
-        with open(F_SUSPICIOUS_COUNT, "w", encoding="utf-8") as f:
+        with safe_write_file(F_SUSPICIOUS_COUNT, "w", encoding="utf-8") as f:
             for k, v in counters.items():
                 f.write(f"{k}|{v}\n")
     except Exception as e:
@@ -979,7 +1043,7 @@ def compute_checksum(filepath):
         if not os.path.exists(filepath):
             return ""
         with open(filepath, "rb") as f:
-            return hashlib.sha256(f.read()).hexdigest()[:16]
+            return hashlib.sha256(f.read()).hexdigest()
     except Exception:
         return ""
 
@@ -987,7 +1051,7 @@ def compute_checksum(filepath):
 def verify_checksums():
     critical_files = [F_ORDERS, F_POINTS, F_VOUCHERS, F_STOCKS]
     try:
-        with open(F_CHECKSUM, "w", encoding="utf-8") as f:
+        with safe_write_file(F_CHECKSUM, "w", encoding="utf-8") as f:
             for cf in critical_files:
                 f.write(f"{cf}|{compute_checksum(cf)}\n")
     except Exception as e:
@@ -1049,7 +1113,7 @@ def init_stock_if_empty():
     if os.path.exists(F_STOCKS):
         return
     try:
-        with open(F_STOCKS, "w", encoding="utf-8") as f:
+        with safe_write_file(F_STOCKS, "w", encoding="utf-8") as f:
             for code in MASTER_PAKET.keys():
                 harga = MASTER_PAKET[code][1]
                 if harga < 100000:
@@ -1125,7 +1189,7 @@ def _atomic_add_custom_paket(kode, data):
                 _dk = p["deskripsi"].replace("\n", " ").replace("\r", " ").replace("|", "/")
                 rows.append(k + "|" + _nm + "|" + str(p["harga"]) + "|" + str(p["poin"]) + "|" + _dk + "|" + p["kategori"] + "|" + str(p["stok"]))
             tmp = F_CUSTOM_PAKET + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
+            with safe_write_file(tmp, "w", encoding="utf-8") as f:
                 f.write("\n".join(rows) + ("\n" if rows else ""))
             os.replace(tmp, F_CUSTOM_PAKET)
             return True, "ok"
@@ -1153,7 +1217,7 @@ def _atomic_set_stock(kode, stok_baru):
         stocks[kode] = max(0, int(stok_baru))
         try:
             tmp = F_STOCKS + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
+            with safe_write_file(tmp, "w", encoding="utf-8") as f:
                 now_ts = int(time.time())
                 for code, stok in stocks.items():
                     f.write(code + "|" + str(stok) + "|" + str(now_ts) + "\n")
@@ -1182,7 +1246,7 @@ def _read_all_stocks():
 def _write_all_stocks(stocks):
     try:
         tmp = F_STOCKS + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        with safe_write_file(tmp, "w", encoding="utf-8") as f:
             now_ts = int(time.time())
             for code, stok in stocks.items():
                 f.write(f"{code}|{stok}|{now_ts}\n")
@@ -1323,10 +1387,10 @@ def can_spin_now(chat_id):
     last = get_last_spin_time(chat_id)
     return (time.time() - last) >= (LUCKY_DRAW_COOLDOWN_JAM * 3600)
 
-def save_spin(chat_id):
+def save_spin(chat_id, device='-'):
     try:
-        with open(F_SPINLOG, "a", encoding="utf-8") as f:
-            f.write(f"{chat_id}|{int(time.time())}\n")
+        with safe_write_file(F_SPINLOG, "a", encoding="utf-8") as f:
+            f.write(f"{chat_id}|{int(time.time())}|{device}\n")
     except Exception as e:
         log_error("save_spin", e)
 
@@ -1335,13 +1399,9 @@ def roll_lucky_draw():
     return pilihan
 
 def get_remaining_spin_time(chat_id):
-    last = get_last_spin_time(chat_id)
-    sisa_detik = (LUCKY_DRAW_COOLDOWN_JAM * 3600) - (time.time() - last)
-    if sisa_detik <= 0:
-        return "Siap spin sekarang!"
-    jam = int(sisa_detik // 3600)
-    menit = int((sisa_detik % 3600) // 60)
-    return f"{jam} jam {menit} menit lagi"
+    ok, txt = draw_status_text(chat_id)
+    return txt
+
 
 # =====================================================================================
 #  FITUR: VOUCHER MANUAL + LUCKY DRAW DISKON
@@ -1371,7 +1431,7 @@ def _read_all_vouchers():
 def _write_all_vouchers(vouchers):
     try:
         tmp = F_VOUCHERS + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        with safe_write_file(tmp, "w", encoding="utf-8") as f:
             for kode, data in vouchers.items():
                 f.write(f"{kode}|{data['diskon']}|{data['max']}|{data['terpakai']}|{data['expired']}\n")
         os.replace(tmp, F_VOUCHERS)
@@ -1457,7 +1517,7 @@ def save_user_voucher(chat_id, kode, diskon):
                     return
         # FIX v11: Simpan voucher baru (JANGAN hapus voucher lama)
         rows.append(f"{chat_id}|VOUCHER_{kode_up}|{diskon}|{int(time.time())}")
-        with open(F_USER_VOUCHER, "w", encoding="utf-8") as f:
+        with safe_write_file(F_USER_VOUCHER, "w", encoding="utf-8") as f:
             f.write("\n".join(rows) + "\n")
     except Exception as e:
         log_error("save_user_voucher", e)
@@ -1494,7 +1554,7 @@ def consume_user_voucher(chat_id):
                 consumed = True
                 continue
             new_rows.append(ln)
-        with open(F_USER_VOUCHER, "w", encoding="utf-8") as f:
+        with safe_write_file(F_USER_VOUCHER, "w", encoding="utf-8") as f:
             f.write("\n".join(new_rows) + ("\n" if new_rows else ""))
     except Exception as e:
         log_error("consume_user_voucher", e)
@@ -1530,7 +1590,7 @@ def consume_user_lucky_diskon(chat_id):
                 consumed = True
                 continue
             new_rows.append(ln)
-        with open(F_USER_VOUCHER, "w", encoding="utf-8") as f:
+        with safe_write_file(F_USER_VOUCHER, "w", encoding="utf-8") as f:
             f.write("\n".join(new_rows) + ("\n" if new_rows else ""))
     except Exception as e:
         log_error("consume_user_lucky_diskon", e)
@@ -1551,7 +1611,7 @@ def save_user(chat_id):
         except FileNotFoundError:
             pass
         if chat_id_str not in users:
-            with open(F_USERS, "a", encoding="utf-8") as f:
+            with safe_write_file(F_USERS, "a", encoding="utf-8") as f:
                 f.write(chat_id_str + "\n")
             # FIX v13: Notif user baru join (di thread biar ga blocking)
             try:
@@ -1572,7 +1632,7 @@ def save_user(chat_id):
                         if len(p) == 2:
                             last_seen[p[0]] = p[1]
             last_seen[chat_id_str] = str(int(time.time()))
-            with open(F_LASTSEEN, "w", encoding="utf-8") as f:
+            with safe_write_file(F_LASTSEEN, "w", encoding="utf-8") as f:
                 for uid, ts in last_seen.items():
                     f.write(f"{uid}|{ts}\n")
         except Exception as _e:
@@ -1613,7 +1673,7 @@ def set_user_coupon_status(chat_id, status_baru):
             rows.append(f"{chat_id_str}|{status_baru}\n")
         # FIX v11: Atomic write (anti reset promo)
         tmp = F_COUPONS + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        with safe_write_file(tmp, "w", encoding="utf-8") as f:
             f.writelines(rows)
         if os.path.exists(F_COUPONS):
             os.remove(F_COUPONS)
@@ -1635,7 +1695,7 @@ def get_user_points(chat_id):
 def _write_point_log(chat_id, delta, alasan):
     try:
         now = datetime.now(WIB).strftime('%d-%m-%Y %H:%M:%S')
-        with open(F_POINTLOG, "a", encoding="utf-8") as f:
+        with safe_write_file(F_POINTLOG, "a", encoding="utf-8") as f:
             f.write(f"{chat_id}|{now}|{delta}|{alasan}\n")
     except Exception as e:
         log_error("_write_point_log", e)
@@ -1661,11 +1721,11 @@ def set_user_points(chat_id, poin_baru, alasan="Edit manual admin"):
                 pass
             if not updated:
                 rows.append(f"{chat_id_str}|{int(poin_baru)}\n")
-            with open(F_POINTS, "w", encoding="utf-8") as f:
+            with safe_write_file(F_POINTS, "w", encoding="utf-8") as f:
                 f.writelines(rows)
             try:
                 now = datetime.now(WIB).strftime('%d-%m-%Y %H:%M:%S')
-                with open(F_POINTLOG, "a", encoding="utf-8") as f:
+                with safe_write_file(F_POINTLOG, "a", encoding="utf-8") as f:
                     f.write(f"{chat_id}|{now}|SET={poin_baru}|{alasan}\n")
             except Exception as _e:
                 log_error("ignored", _e)
@@ -1697,7 +1757,7 @@ def add_user_points(chat_id, amount, alasan="Bonus/Penambahan"):
                 pass
             if not updated:
                 rows.append(f"{chat_id_str}|{new_total}\n")
-            with open(F_POINTS, "w", encoding="utf-8") as f:
+            with safe_write_file(F_POINTS, "w", encoding="utf-8") as f:
                 f.writelines(rows)
             _write_point_log(chat_id, f"+{amount}", alasan)
         except Exception as e:
@@ -1720,15 +1780,15 @@ def reduce_user_points(chat_id, amount, alasan="Penukaran/Pengurangan"):
                     rows.append(f"{c_id}|{pts}\n")
     except FileNotFoundError:
         pass
-    with open(F_POINTS, "w", encoding="utf-8") as f:
+    with safe_write_file(F_POINTS, "w", encoding="utf-8") as f:
         f.writelines(rows)
     _write_point_log(chat_id, f"-{amount}", alasan)
 
-def save_user_review(chat_id, rating, text_review):
+def save_user_review(chat_id, rating, text_review, resi=''):
     try:
         now = datetime.now(WIB).strftime('%d-%m-%Y %H:%M:%S')
-        review_line = f"{chat_id}|{now}|{rating}|{text_review.replace('|', '-')}\n"
-        with open(F_REVIEWS, "a", encoding="utf-8") as f:
+        review_line = f"{chat_id}|{now}|{rating}|{text_review.replace('|', '-')}|{str(resi).replace('|', '-')}\n"
+        with safe_write_file(F_REVIEWS, "a", encoding="utf-8") as f:
             f.write(review_line)
     except Exception as e:
         log_error("save_user_review", e)
@@ -1756,7 +1816,7 @@ def save_order(chat_id, paket_nama, harga, resi, payment_method="TRANSFER", poin
         order_line = (f"{chat_id}|{tanggal_str}|{hari_str}|{jam_str}|{paket_nama}|{harga}|"
                       f"{resi}|PENDING|{timestamp_epoch}|{payment_method}|{point_cost}|{admin_msg_id}\n")
         with orders_lock:
-            with open(F_ORDERS, "a", encoding="utf-8") as f:
+            with safe_write_file(F_ORDERS, "a", encoding="utf-8") as f:
                 f.write(order_line)
     except Exception as e:
         log_error("save_order", e)
@@ -1896,7 +1956,7 @@ def _archive_old_orders_unlocked():
             else:
                 keep_rows.append(line)
         if archive_rows:
-            with open(F_ARCHIVE, "a", encoding="utf-8") as f:
+            with safe_write_file(F_ARCHIVE, "a", encoding="utf-8") as f:
                 f.writelines(archive_rows)
             _write_lines_atomic(F_ORDERS, keep_rows)
     except Exception as e:
@@ -1927,7 +1987,7 @@ def register_referral(referrer_id, referred_id):
         pass
     try:
         now = int(datetime.now(WIB).timestamp())
-        with open(F_REFERRALS, "a", encoding="utf-8") as f:
+        with safe_write_file(F_REFERRALS, "a", encoding="utf-8") as f:
             f.write(f"{referrer_id}|{referred_id}|{now}|BELUM_BONUS\n")
         return True
     except Exception as e:
@@ -1956,7 +2016,7 @@ def _apply_referral_bonus_if_eligible_helper(new_buyer_chat_id):
                         rows.append(f"{referrer_id}|{referred_id}|{ts}|{status}\n")
             if changed:
                 tmp = F_REFERRALS + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
+                with safe_write_file(tmp, "w", encoding="utf-8") as f:
                     f.writelines(rows)
                 os.replace(tmp, F_REFERRALS)
             if referrer_to_bonus:
@@ -2057,88 +2117,102 @@ def get_random_masked_name():
 
 
 def _get_all_paket_for_fake():
-    """Ambil semua paket (default + custom + override) buat fake testimoni."""
+    """Pool fake testimoni DINAMIS: katalog bawaan + custom_paket + paket_override, tanpa paket yang di-OFF (blacklist)."""
     paket_list = []
     try:
-        # Dari MASTER_PAKET (default)
-        for kode, data in MASTER_PAKET.items():
-            try:
-                nama, harga, harga_str, poin, deskripsi = data
-                paket_list.append((nama, harga_str, str(poin) + " Poin"))
-            except Exception:
-                continue
-        # Dari custom paket
-        try:
-            custom = read_custom_paket()
-            for kode, p in custom.items():
-                try:
-                    harga_str = "Rp " + format(p['harga'], ",").replace(",", ".")
-                    paket_list.append((p['nama'], harga_str, str(p['poin']) + " Poin"))
-                except Exception:
-                    continue
-        except Exception as _e:
-            log_error("ignored", _e)
-        # Dari override (kalau ada harga/poin diubah)
-        try:
-            ov = read_paket_override()
-            for kode, vals in ov.items():
-                for i, (nm, hs, po) in enumerate(paket_list):
-                    if kode in MASTER_PAKET and MASTER_PAKET[kode][0] == nm:
-                        new_hs = "Rp " + format(vals['harga'], ",").replace(",", ".")
-                        paket_list[i] = (nm, new_hs, str(vals['poin']) + " Poin")
-                        break
-        except Exception as _e:
-            log_error("ignored", _e)
+        for kode, p in get_all_paket_combined().items():
+            harga_str = "Rp " + format(int(p['harga']), ",").replace(",", ".")
+            paket_list.append((p['nama'], harga_str, str(p['poin']) + " Poin"))
     except Exception as e:
         log_error("_get_all_paket_for_fake", e)
-    return paket_list if paket_list else [
-        ("Sultan One Hit 100% (30 Hari)", "Rp 150.000", "55 Poin")
-    ]
+    return paket_list if paket_list else [("Sultan One Hit 100% (30 Hari)", "Rp 150.000", "55 Poin")]
 
 
 
 
-def _write_testimoni_grup(text, nama=None, paket=None, harga=None):
+
+
+_last_testi_meta = {}
+
+
+def _write_testimoni_grup(text, nama=None, paket=None, harga=None, ts=None):
+    """Simpan 1 postingan grup ke testimoni_grup.txt (ts|nama|paket|harga). Anti-duplikat (ts+nama)."""
     try:
         with _safe_lock("testimoni_grup"):
-            import random as _r
-            global _testi_name_pool, _testi_name_used
-            if not _testi_name_pool:
-                _testi_name_pool = []
-                for _ in range(50):
-                    n = get_random_masked_name()
-                    if n not in _testi_name_pool:
-                        _testi_name_pool.append(n)
-                _testi_name_used = []
-            avail = [n for n in _testi_name_pool if n not in _testi_name_used[-20:]]
-            if not avail:
-                _testi_name_used = []
-                avail = _testi_name_pool[:]
-            nm = nama if nama else _r.choice(avail)
-            _testi_name_used.append(nm)
-            if paket is None:
+            meta = _last_testi_meta.pop('m', None)
+            if meta and nama is None:
+                nama, paket, harga, ts = meta['nama'], meta['paket'], meta['harga'], meta['ts']
+            if nama is None:
+                nama = get_random_masked_name()
                 pl = _get_all_paket_for_fake()
-                if pl:
-                    p = _r.choice(pl)
-                    paket = p[0]
-                    harga = p[1]
-                else:
-                    paket = "Sultan One Hit 100% (30 Hari)"
-                    harga = "Rp 150.000"
-            ts = int(time.time())
-            line = str(ts) + "|" + str(nm) + "|" + str(paket) + "|" + str(harga) + chr(10)
-            with open(F_TESTIMONI_GRUP, "a", encoding="utf-8") as f:
+                p = random.choice(pl)
+                paket, harga = p[0], p[1]
+            ts = int(ts or time.time())
+            key = str(ts) + "|" + str(nama) + "|"
+            try:
+                with open(F_TESTIMONI_GRUP, "r", encoding="utf-8") as f:
+                    if any(ln.startswith(key) for ln in f):
+                        return
+            except FileNotFoundError:
+                pass
+            line = key + str(paket).replace("|", "/") + "|" + str(harga).replace("|", "/") + "\n"
+            with safe_write_file(F_TESTIMONI_GRUP, "a", encoding="utf-8") as f:
                 f.write(line)
             try:
                 with open(F_TESTIMONI_GRUP, "r", encoding="utf-8") as f:
                     all_l = f.readlines()
                 if len(all_l) > 500:
-                    with open(F_TESTIMONI_GRUP, "w", encoding="utf-8") as f:
-                        f.writelines(all_l[-300:])
-            except Exception as _e:
-                log_error("ignored", _e)
+                    _write_lines_atomic(F_TESTIMONI_GRUP, all_l[-300:])
+            except Exception as e:
+                log_error("trim_testimoni_grup", e)
     except Exception as e:
         log_error("_write_testimoni_grup", e)
+
+
+F_PENDING_TESTI = os.path.join(DATA_DIR, "pending_testi.txt")
+
+
+def post_testimoni_queued(text):
+    """Antrekan dulu ke pending_testi.txt, kirim ke grup, kalau sukses baru dicatat final. Kalau gagal
+    (Railway restart / jaringan) tetap di antrean dan dicoba lagi otomatis tanpa duplikat."""
+    meta = _last_testi_meta.pop('m', None) or {}
+    nama, paket, harga, ts = meta.get('nama'), meta.get('paket'), meta.get('harga'), meta.get('ts') or int(time.time())
+    eid = str(ts) + "-" + str(random.randint(1000, 9999))
+    enc = text.replace("\\", "\\\\").replace("\n", "\\n").replace("|", "\\p")
+    try:
+        with _safe_lock("pending_testi"):
+            with safe_write_file(F_PENDING_TESTI, "a", encoding="utf-8") as f:
+                f.write("|".join([eid, str(ts), str(nama), str(paket).replace("|", "/"), str(harga).replace("|", "/"), enc]) + "\n")
+    except Exception as e:
+        log_error("pending_testi_write", e)
+    flush_pending_testi()
+
+
+def flush_pending_testi():
+    try:
+        with _safe_lock("pending_testi"):
+            if not os.path.exists(F_PENDING_TESTI):
+                return
+            with open(F_PENDING_TESTI, "r", encoding="utf-8") as f:
+                lines = [ln.rstrip("\n") for ln in f if ln.strip()]
+            keep = []
+            for ln in lines[-300:]:
+                p = ln.split("|", 5)
+                if len(p) < 6:
+                    continue
+                text = _re2.sub(r'\\(.)', lambda m: {'n': '\n', 'p': '|', '\\': '\\'}.get(m.group(1), m.group(1)), p[5])
+                try:
+                    bot.send_message(chat_id=GROUP_CHAT_ID, text=text, message_thread_id=GROUP_TOPIC_ID, disable_web_page_preview=True)
+                except Exception as e:
+                    log_error("pending_testi_send", e)
+                    keep.append(ln)
+                    continue
+                if p[2] not in ("None", ""):
+                    _write_testimoni_grup(text, p[2], p[3], p[4], int(p[1]))
+            if len(keep) != len(lines):
+                _write_lines_atomic(F_PENDING_TESTI, [k + "\n" for k in keep])
+    except Exception as e:
+        log_error("flush_pending_testi", e)
 
 
 def generate_single_testimonial():
@@ -2157,6 +2231,7 @@ def generate_single_testimonial():
     else:
         price_text = harga_rp
         pay_method_label = "SUCCESS & SCRIPT DELIVERED"
+    _last_testi_meta['m'] = {'nama': nama, 'paket': paket, 'harga': (harga_poin if is_poin_pay else harga_rp), 'ts': int(time.time()) - menit_lalu * 60}
     reduce_stock_random_all()
     auto_restock_if_low()
     return (
@@ -2167,7 +2242,7 @@ def generate_single_testimonial():
         f"⏱️ Time: {menit_lalu} menit yang lalu ({waktu_ket})\n"
         f"🔒 Status: {pay_method_label}\n\n"
         "🔥 Terima kasih telah berbelanja di Official Pakel MlbbStore! Aman, lancar, & anti-detect. Mau order juga? Langsung sikat ke bot ya! 👇\n"
-        f"🤖 Bot Store: @{bot.get_me().username}"
+        f"🤖 Bot Store: @{_bot_username()}"
     )
 
 def generate_fake_testimonials_list():
@@ -2204,7 +2279,7 @@ def broadcast_voucher_baru(kode, diskon, max_pakai, durasi_jam):
         f"Ketik: <code>Voucher {kode}</code>\n"
         "Ke bot ini, langsung terkunci ke akunmu!\n\n"
         "⚡ <i>Buruan sebelum kuota habis! Yang cepat, yang dapat!</i>\n\n"
-        f"🛒 Cek katalog & checkout di bot: @{bot.get_me().username}"
+        f"🛒 Cek katalog & checkout di bot: @{_bot_username()}"
     )
 
     success = 0
@@ -2262,7 +2337,8 @@ def payment_reminder_loop():
                                     "sebelum pesanan otomatis expired ya! 🙏",
                                     parse_mode="HTML"
                                 )
-                                open(marker_file, "w", encoding="utf-8").close()
+                                with safe_write_file(marker_file, "w", encoding="utf-8"):
+                                    pass
                             except Exception as e:
                                 log_error("payment_reminder_send", e)
         except Exception as e:
@@ -2305,10 +2381,7 @@ def background_auto_poster():
         try:
             time.sleep(random.choice([1500, 3600, 7200, 10800]))
             _tt = generate_single_testimonial()
-            bot.send_message(chat_id=GROUP_CHAT_ID, text=_tt,
-                             message_thread_id=GROUP_TOPIC_ID, disable_web_page_preview=True)
-            try: _write_testimoni_grup(_tt)
-            except Exception: pass
+            post_testimoni_queued(_tt)
         except Exception as e:
             log_error("background_auto_poster", e)
             time.sleep(60)
@@ -2340,7 +2413,7 @@ def background_auto_broadcast():
             if not users:
                 continue
             template_pilihan = random.choice(broadcast_templates)
-            pesan_final = template_pilihan.format(bot_username=bot.get_me().username)
+            pesan_final = template_pilihan.format(bot_username=_bot_username())
             for chat_id in set(users):
                 try:
                     bot.send_message(chat_id=chat_id,
@@ -2415,19 +2488,40 @@ threading.Thread(target=voucher_reminder_loop, daemon=True).start()
 
 
 def auto_backup_loop():
+    """Salinan lokal tiap jam. 00:00 WIB: kirim Backup_PakelStore_DD-MM-YYYY.zip ke admin.
+    03:00 WIB: housekeeping (OTP/sesi kedaluwarsa, bukti lama, cache) tanpa menghapus otp_history.txt."""
+    time.sleep(120)
+    last_hour_copy, last_daily, last_house = 0, '', ''
     while True:
-        time.sleep(AUTO_BACKUP_INTERVAL_DETIK)
-        # FIX v11: Backup ke folder lokal + kirim ke admin
-        auto_backup_all_files()
-        for fname in [F_ORDERS, F_USERS, F_POINTS]:
-            try:
-                if os.path.exists(fname):
-                    with open(fname, "rb") as f:
-                        bot.send_document(ADMIN_TELEGRAM_ID, f, caption=f"🗄️ Auto-backup: {fname}")
-            except Exception as e:
-                log_error("auto_backup_loop", e)
-        # FIX v12: Cleanup file lama
-        cleanup_old_logs()
+        try:
+            now = datetime.now(WIB)
+            if time.time() - last_hour_copy >= AUTO_BACKUP_INTERVAL_DETIK:
+                last_hour_copy = time.time()
+                auto_backup_all_files()
+            today = now.strftime('%d-%m-%Y')
+            if now.hour == 0 and last_daily != today:
+                last_daily = today
+                api = sys.modules.get('apk_api')
+                if api:
+                    sent, total = api.send_backup_to_admin('harian 00:00 WIB', daily=True)
+                    audit_log('BACKUP_HARIAN', '', str(sent) + '/' + str(total))
+                else:
+                    for fname in [F_ORDERS, F_USERS, F_POINTS]:
+                        if os.path.exists(fname) and os.path.getsize(fname) > 0:
+                            with open(fname, "rb") as f:
+                                bot.send_document(ADMIN_TELEGRAM_ID, f, caption=f"🗄️ Backup harian: {os.path.basename(fname)}")
+            if now.hour == 3 and last_house != today:
+                last_house = today
+                cleanup_old_logs()
+                api = sys.modules.get('apk_api')
+                if api:
+                    api.run_gc_cycle()
+                    api.clean_storage()
+                audit_log('HOUSEKEEPING', '', 'selesai 03:00 WIB')
+        except Exception as e:
+            log_error("auto_backup_loop", e)
+        time.sleep(60)
+
 
 threading.Thread(target=auto_backup_loop, daemon=True).start()
 
@@ -2548,7 +2642,7 @@ def build_main_menu_markup(l='id'):
 def _kirim_poin_referral(chat_id, message_id, l='id'):
     points = get_user_points(chat_id)
     total_ref, bonus_cair = get_referral_stats(chat_id)
-    bot_username = bot.get_me().username
+    bot_username = _bot_username()
     link = f"https://t.me/{bot_username}?start=ref_{chat_id}"
 
     share_text = "Gabung & belanja script VIP MLBB terpercaya di Pakel MlbbStore! Pakai link referral saya ya"
@@ -2765,7 +2859,8 @@ def cmd_reset_orders(message):
         bot.reply_to(message, "⚠️ Perintah khusus admin utama!")
         return
     try:
-        open(F_ORDERS, "w", encoding="utf-8").close()
+        with safe_write_file(F_ORDERS, "w", encoding="utf-8"):
+            pass
         bot.reply_to(message, "✅ Berhasil dikosongkan.")
     except Exception as e:
         bot.reply_to(message, f"Gagal: {e}")
@@ -3699,6 +3794,11 @@ def send_welcome(message):
     chat_id = message.chat.id
     if is_banned(chat_id):
         return
+    _um_touch(message.from_user)
+    _mm = _maint_msg()
+    if _mm and not is_any_admin(chat_id):
+        bot.send_message(chat_id, _mm, parse_mode="HTML")
+        return
     save_user(chat_id)
     user = message.from_user
     l = get_lang(user)
@@ -3887,10 +3987,7 @@ def admin_push_testi(message):
         return
     try:
         _tt = generate_single_testimonial()
-        bot.send_message(chat_id=GROUP_CHAT_ID, text=_tt,
-                         message_thread_id=GROUP_TOPIC_ID, disable_web_page_preview=True)
-        try: _write_testimoni_grup(_tt)
-        except Exception: pass
+        post_testimoni_queued(_tt)
         bot.reply_to(message, "✅ Testimoni terkirim ke grup + APK sync!")
     except Exception as e:
         bot.reply_to(message, f"⚠️ Gagal: {e}")
@@ -3950,13 +4047,13 @@ def _spam_guard(chat_id):
                                 except ValueError:
                                     pass
                 existing[cid] = int(now + _BLOCK_DURATION)
-                with open(F_BLOCKED, "w", encoding="utf-8") as f:
+                with safe_write_file(F_BLOCKED, "w", encoding="utf-8") as f:
                     for k, v in existing.items():
                         f.write(k + "|" + str(v) + "\n")
         except Exception as e:
             log_error("_spam_guard_block", e)
         try:
-            with open(F_SPAM_LOG, "a", encoding="utf-8") as f:
+            with safe_write_file(F_SPAM_LOG, "a", encoding="utf-8") as f:
                 now_str = datetime.now(WIB).strftime('%d-%m-%Y %H:%M:%S')
                 f.write(now_str + " | " + cid + " | " + str(len(arr)) + " msgs in " + str(_SPAM_WINDOW) + "s\n")
         except Exception as _e:
@@ -4009,7 +4106,7 @@ def _cleanup_blocked():
                                 kept.append(ln.strip() + "\n")
                         except ValueError:
                             pass
-            with open(F_BLOCKED, "w", encoding="utf-8") as f:
+            with safe_write_file(F_BLOCKED, "w", encoding="utf-8") as f:
                 f.writelines(kept)
     except Exception as e:
         log_error("_cleanup_blocked", e)
@@ -4056,14 +4153,14 @@ def _write_inbox(chat_id, tipe, title, body):
             if len(title_clean) > 80: title_clean = title_clean[:77] + "..."
             if len(body_clean) > 300: body_clean = body_clean[:297] + "..."
             line = str(chat_id) + "|" + str(tipe) + "|" + title_clean + "|" + body_clean + "|" + str(int(time.time())) + "\n"
-            with open(F_INBOX, "a", encoding="utf-8") as f:
+            with safe_write_file(F_INBOX, "a", encoding="utf-8") as f:
                 f.write(line)
             try:
                 if os.path.getsize(F_INBOX) > 500000:
                     with open(F_INBOX, "r", encoding="utf-8") as f:
                         all_lines = f.readlines()
                     if len(all_lines) > 5000:
-                        with open(F_INBOX, "w", encoding="utf-8") as f:
+                        with safe_write_file(F_INBOX, "w", encoding="utf-8") as f:
                             f.writelines(all_lines[-3000:])
             except Exception as _e:
                 log_error("ignored", _e)
@@ -4099,7 +4196,7 @@ def _write_testimoni_real(chat_id, paket, harga, metode):
             masked = mask_username(raw)
             ts = int(time.time())
             line = chat_id + "|" + masked + "|" + paket + "|" + harga + "|" + str(ts) + "|" + metode + "\n"
-            with open(F_TESTIMONI, "a", encoding="utf-8") as f:
+            with safe_write_file(F_TESTIMONI, "a", encoding="utf-8") as f:
                 f.write(line)
     except Exception as e:
         log_error("_write_testimoni_real", e)
@@ -4146,7 +4243,7 @@ def generate_real_testimonial(chat_id, resi_target):
         f"⏱️ Time: {jam_str} ({waktu_ket})\n"
         f"🔒 Status: BERHASIL & TERKIRIM\n\n"
         "🔥 Terima kasih telah berbelanja di Official Pakel MlbbStore! Aman, lancar, & anti-detect. Mau order juga? Langsung sikat ke bot ya! 👇\n"
-        f"🤖 Bot Store: @{bot.get_me().username}"
+        f"🤖 Bot Store: @{_bot_username()}"
     )
 
 def loading_toast(call_id, text="⏳ Mohon tunggu sebentar, sistem sedang memproses permintaanmu..."):
@@ -4160,6 +4257,9 @@ def callback_handler_master(call):
     # ===== TAMBAHAN CUSTOM PAKET v1.0 =====
     if call.data and call.data.startswith(('cp_del_', 'cp_conf_', 'cp_cancel')):
         return handle_custom_paket_cb(call)
+
+    if call.data == 'qreply':
+        return handle_qreply_cb(call)
 
     # ===== LOGOUT SEMUA PERANGKAT APK (tombol di notif login) =====
     if call.data == 'apk_kick':
@@ -4208,6 +4308,7 @@ def callback_handler_master(call):
     
     save_user(call.message.chat.id)
     user = call.from_user
+    _um_touch(user)
     l = get_lang(user)
     t = TRANSLATIONS.get(l, TRANSLATIONS['id'])
     chat_id = call.message.chat.id
@@ -4215,6 +4316,11 @@ def callback_handler_master(call):
     data = call.data
 
     if is_banned(chat_id):
+        return
+
+    _mm = _maint_msg()
+    if _mm and not is_any_admin(chat_id) and (data.startswith('paymode_') or data in get_all_paket_combined()):
+        bot.answer_callback_query(call.id, "🚧 Toko sedang maintenance. Coba lagi nanti ya.", show_alert=True)
         return
 
     if _is_blocked_temp(chat_id):
@@ -4245,7 +4351,7 @@ def callback_handler_master(call):
                 vouchers = _read_all_vouchers()
                 jumlah = len(vouchers)
                 if os.path.exists(F_VOUCHERS):
-                    with open(F_VOUCHERS, "w", encoding="utf-8") as f:
+                    with safe_write_file(F_VOUCHERS, "w", encoding="utf-8") as f:
                         f.write("")
                 bot.edit_message_text(chat_id=chat_id, message_id=message_id,
                                       text=f"✅ <b>{jumlah} voucher berhasil dihapus semua!</b>",
@@ -4317,6 +4423,7 @@ def callback_handler_master(call):
                             add_user_points(target_user_id, p_points_val, "Refund: ACC gagal / sudah diproses")
                         bot.answer_callback_query(call.id, text="Order sudah diproses di tempat lain.", show_alert=True)
                         return
+                    audit_log('ACC', target_user_id, resi_code)
                     try:
                         auto_testi_message = generate_real_testimonial(target_user_id, resi_code)
                         bot.send_message(chat_id=GROUP_CHAT_ID, text=auto_testi_message,
@@ -4356,6 +4463,7 @@ def callback_handler_master(call):
                                      "🛒 <b>PakelMlbbStore:</b>\n"
                                      "🎉 <b>PEMBAYARAN ANDA TELAH DI-ACC ADMIN!</b> 🎉\n\n"
                                      f"🔑 No Resi: <code>{resi_code}</code>\n"
+                                     f"🔏 Kode Struk: <code>{receipt_sig(resi_code, target_user_id, detail_paket, detail_harga)}</code>\n"
                                      "Status: <b>BERHASIL</b>. Selamat menikmati script-nya!\n\n"
                                      "📋 <b>SALIN FORMAT DI BAWAH & KIRIM KE ADMIN:</b>",
                                      parse_mode="HTML")
@@ -4382,6 +4490,7 @@ def callback_handler_master(call):
                                      reply_markup=markup_rating, parse_mode="HTML")
                 elif action in ('tolak', 'tpoin'):
                     update_order_status_by_resi(resi_code, "DITOLAK")
+                    audit_log('REJECT', target_user_id, resi_code)
                     new_admin_text = original_text + "\n\n<b>STATUS: ❌ DITOLAK</b>"
                     if call.message.content_type == 'photo':
                         bot.edit_message_caption(chat_id=chat_id, message_id=message_id,
@@ -4458,12 +4567,14 @@ def callback_handler_master(call):
 
         elif data == 'spin_now':
             loading_toast(call.id, "🎰 Spin berputar...")
-            if not can_spin_now(chat_id):
-                bot.answer_callback_query(call.id, text="❌ Kamu sudah spin hari ini!", show_alert=True)
-                return
-            hadiah = roll_lucky_draw()
-            label, tipe, nilai, _ = hadiah
-            save_spin(chat_id)
+            with spin_lock:
+                if not can_spin_now(chat_id):
+                    _ok, _wt = draw_status_text(chat_id)
+                    bot.answer_callback_query(call.id, text=_wt[:195], show_alert=True)
+                    return
+                hadiah = roll_lucky_draw()
+                label, tipe, nilai, _ = hadiah
+                save_spin(chat_id)
             if tipe == "poin":
                 add_user_points(chat_id, nilai, "Hadiah Lucky Draw Harian")
                 result_text = (
@@ -4475,7 +4586,7 @@ def callback_handler_master(call):
                 )
             elif tipe == "diskon":
                 try:
-                    with open(F_USER_VOUCHER, "a", encoding="utf-8") as f:
+                    with safe_write_file(F_USER_VOUCHER, "a", encoding="utf-8") as f:
                         f.write(f"{chat_id}|DISKON{nilai}|{int(time.time())}\n")
                 except Exception as _e:
                     log_error("ignored", _e)
@@ -4698,7 +4809,7 @@ def callback_handler_master(call):
             pay_text = (
                 "💳 <b>METODE PEMBAYARAN</b>\n\n"
                 "1️⃣ <b>QRIS (All E-Wallet):</b>\n   Bot kirim gambar QRIS otomatis saat checkout\n\n"
-                f"2️⃣ <b>Transfer Manual:</b>\n   • DANA/GoPay: <code>{INFO_DANA}</code>\n   • A/N: PakelMlbb\n\n"
+                f"2️⃣ <b>Transfer Manual:</b>\n   • DANA/GoPay: <code>{_cfg_v('dana')}</code>\n   • A/N: PakelMlbb\n\n"
                 f"3️⃣ <b>Saweria:</b>\n   {INFO_SAWERIA}"
             )
             bot.edit_message_text(chat_id=chat_id, message_id=message_id, text=pay_text,
@@ -4757,6 +4868,10 @@ def callback_handler_master(call):
             return
 
         elif data.startswith('paymode_'):
+            _su = _susp_bot(chat_id)
+            if _su:
+                bot.answer_callback_query(call.id, text="🚫 Akunmu disuspend sampai " + datetime.fromtimestamp(_su, WIB).strftime('%d-%m %H:%M') + " WIB karena pelanggaran.", show_alert=True)
+                return
             parts = data.split('|')
             if len(parts) < 3:
                 bot.answer_callback_query(call.id, text="Data tidak valid.", show_alert=True)
@@ -4842,6 +4957,10 @@ def callback_handler_master(call):
 
             # ==== TRANSFER ====
             elif action_type == 'transfer':
+                _pd = _pay_down_bot('TRANSFER')
+                if _pd:
+                    bot.answer_callback_query(call.id, text=_pay_down_text(_pd)[:195], show_alert=True)
+                    return
                 loading_toast(call.id, "⏳ Menerbitkan invoice...")
                 coupon_status = get_user_coupon_status(chat_id)
                 is_promo_used = (coupon_status == "AVAILABLE")
@@ -4862,6 +4981,10 @@ def callback_handler_master(call):
                 if voucher_diskon > 0:
                     harga_final -= voucher_diskon
                 harga_final = max(0, harga_final)
+                kode_unik = 0
+                if harga_final > 0:
+                    kode_unik = _pick_unique_code_bot()
+                    harga_final += kode_unik
                 harga_final_str = f"Rp {_rp(harga_final)}"
                 save_order(chat_id, p_name, harga_final_str, resi_unik, payment_method="TRANSFER",
                            point_cost=0, admin_msg_id=0)
@@ -4884,13 +5007,15 @@ def callback_handler_master(call):
                     invoice_text += f"🎰 <b>Diskon Lucky Draw</b>    : -{lucky_diskon}%\n"
                 if voucher_diskon > 0:
                     invoice_text += f"🎫 <b>Voucher ({voucher_kode})</b>   : -Rp {_rp(voucher_diskon)}\n"
+                if kode_unik:
+                    invoice_text += f"🔢 <b>Kode Unik</b> : +Rp {kode_unik} (sudah termasuk di total)\n"
                 invoice_text += (
                     f"💰 <b>Total Bayar Transfer</b> : <b>{harga_final_str}</b>\n"
                     f"🔑 <b>Nomor Resi Unik</b>  : <code>{resi_unik}</code>\n"
                     f"⏱️ <b>Batas Waktu</b>      : 15 Menit\n\n"
                     "💳 <b>PEMBAYARAN VIA TRANSFER MANUAL</b>\n"
                     "Silakan transfer ke salah satu rekening di bawah:\n\n"
-                    f"• <b>DANA / GoPay:</b> <code>{INFO_DANA}</code>\n"
+                    f"• <b>DANA / GoPay:</b> <code>{_cfg_v('dana')}</code>\n"
                     "• <b>Atas Nama:</b> PakelMlbb\n\n"
                     "⚠️ <b>PENTING — WAJIB DIBACA!</b>\n"
                     f"Masukkan nominal transfer <b>PERSIS</b> sebesar:\n"
@@ -4921,6 +5046,10 @@ def callback_handler_master(call):
 
             # ==== QRIS ====
             elif action_type == 'qris':
+                _pd = _pay_down_bot('QRIS')
+                if _pd:
+                    bot.answer_callback_query(call.id, text=_pay_down_text(_pd)[:195], show_alert=True)
+                    return
                 loading_toast(call.id, "⏳ Menyiapkan gambar QRIS...")
                 coupon_status = get_user_coupon_status(chat_id)
                 is_promo_used = (coupon_status == "AVAILABLE")
@@ -4942,6 +5071,10 @@ def callback_handler_master(call):
                 if voucher_diskon > 0:
                     harga_final_qris -= voucher_diskon
                 harga_final_qris = max(0, harga_final_qris)
+                kode_unik = 0
+                if harga_final_qris > 0:
+                    kode_unik = _pick_unique_code_bot()
+                    harga_final_qris += kode_unik
 
                 save_order(chat_id, p_name, f"Rp {_rp(harga_final_qris)}", resi_unik,
                            payment_method="QRIS", point_cost=0, admin_msg_id=0)
@@ -4965,6 +5098,8 @@ def callback_handler_master(call):
                     invoice_caption += f"🎰 <b>Diskon Lucky Draw</b>    : -{lucky_diskon}%\n"
                 if voucher_diskon > 0:
                     invoice_caption += f"🎫 <b>Voucher ({voucher_kode})</b>   : -Rp {_rp(voucher_diskon)}\n"
+                if kode_unik:
+                    invoice_caption += f"🔢 <b>Kode Unik</b> : +Rp {kode_unik} (sudah termasuk di total)\n"
                 invoice_caption += (
                     f"💰 <b>Total Bayar QRIS</b> : <b>Rp {_rp(harga_final_qris)}</b>\n"
                     f"🔑 <b>Nomor Resi Unik</b>  : <code>{resi_unik}</code>\n"
@@ -5002,7 +5137,7 @@ def callback_handler_master(call):
                 try:
                     bot.send_photo(
                         chat_id=chat_id,
-                        photo=QRIS_IMAGE_URL,
+                        photo=_cfg_v('qris_url'),
                         caption=invoice_caption,
                         parse_mode="HTML",
                         reply_markup=markup_qris
@@ -5054,7 +5189,7 @@ def callback_handler_master(call):
             bot.edit_message_text(chat_id=chat_id, message_id=message_id,
                                   text=f"⭐ <b>Terima kasih rating {rating_val} bintang!</b>\nPilih ulasan:",
                                   parse_mode="HTML", reply_markup=markup_ulasan)
-            with open(os.path.join(DATA_DIR, f"pending_review_{chat_id}.txt"), "w", encoding="utf-8") as f:
+            with safe_write_file(os.path.join(DATA_DIR, f"pending_review_{chat_id}.txt"), "w", encoding="utf-8") as f:
                 f.write(f"{resi_code}|{rating_val}")
             return
 
@@ -5064,7 +5199,7 @@ def callback_handler_master(call):
             if len(parts) < 4:
                 return
             resi_c, rating_c, quick_text = parts[1], parts[2], parts[3]
-            save_user_review(chat_id, rating_c, quick_text)
+            save_user_review(chat_id, rating_c, quick_text, resi_c)
             try:
                 if os.path.exists(os.path.join(DATA_DIR, f"pending_review_{chat_id}.txt")):
                     os.remove(os.path.join(DATA_DIR, f"pending_review_{chat_id}.txt"))
@@ -5099,7 +5234,7 @@ def callback_handler_master(call):
                     f"⏱️ Time: {random.randint(1, 15)} menit lalu ({waktu_ket})\n"
                     f"🔒 Status: SUCCESS & SCRIPT DELIVERED\n\n"
                     "🔥 Terima kasih telah berbelanja! Order juga di bot ya! 👇\n"
-                    f"🤖 Bot: @{bot.get_me().username}"
+                    f"🤖 Bot: @{_bot_username()}"
                 )
                 bot.send_message(chat_id=GROUP_CHAT_ID, text=post_text,
                                  message_thread_id=GROUP_TOPIC_ID, disable_web_page_preview=True)
@@ -5137,7 +5272,7 @@ def callback_handler_master(call):
                     f"⏱️ Time: {random.randint(1, 15)} menit lalu ({waktu_ket})\n"
                     f"🔒 Status: REDEEMED VIA LOYALTY POINTS\n\n"
                     "🔥 Kumpulin poin, sikat script gratisannya! 👇\n"
-                    f"🤖 Bot: @{bot.get_me().username}"
+                    f"🤖 Bot: @{_bot_username()}"
                 )
                 bot.send_message(chat_id=GROUP_CHAT_ID, text=post_text,
                                  message_thread_id=GROUP_TOPIC_ID, disable_web_page_preview=True)
@@ -5162,6 +5297,498 @@ def check_bot_status_health():
         print(f"[HEALTH CHECK ERROR]: {e}")
 
 threading.Thread(target=check_bot_status_health, daemon=True).start()
+
+# =====================================================================================
+#  JEMBATAN BOT <-> API (chat, config, maintenance, backup/restore, perintah pintar)
+# =====================================================================================
+import csv as _csv
+import re as _re2
+from shared_locks import (receipt_sig, audit_log, restore_files, restore_from_zip_bytes, detect_kategori,
+                          suggest_poin, suggest_stok, stocks_restocked_from_zero, favorite_users_of)
+
+pending_reply = {}        # user_id -> ts (user menekan "Balas Admin")
+_um_last = {}
+_bot_un_cache = {'v': None}
+
+
+def _api():
+    return sys.modules.get('apk_api')
+
+
+def _cfg_all():
+    d = {'dana': INFO_DANA, 'gopay': INFO_GOPAY, 'qris_url': QRIS_IMAGE_URL, 'maintenance': False,
+         'maintenance_msg': 'Toko sedang maintenance. Coba lagi sebentar lagi ya 🙏', 'dana_down': False,
+         'gopay_down': False, 'qris_down': False}
+    try:
+        import json as _j
+        with open(os.path.join(DATA_DIR, 'app_config.json'), 'r', encoding='utf-8') as f:
+            d.update({k: v for k, v in _j.load(f).items() if k in d})
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        log_error('_cfg_all', e)
+    return d
+
+
+def _cfg_v(k):
+    return _cfg_all().get(k, '')
+
+
+def _bot_username():
+    if not _bot_un_cache['v']:
+        me = bot.get_me()
+        _bot_un_cache['v'] = me.username
+    return _bot_un_cache['v']
+
+
+def _um_touch(user):
+    """Simpan chat_id|username|nama ke user_map.txt (pencarian akun instan, dibatasi sekali / 10 menit)."""
+    try:
+        api = _api()
+        if not api or not user:
+            return
+        now = time.time()
+        if now - _um_last.get(user.id, 0) < 600:
+            return
+        _um_last[user.id] = now
+        nama = (user.first_name or '') + ((' ' + user.last_name) if user.last_name else '')
+        api.user_map_update(user.id, user.username, nama)
+    except Exception as e:
+        log_error('_um_touch', e)
+
+
+_HARI_ID = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu']
+
+
+def _maint_msg():
+    c = _cfg_all()
+    if not c.get('maintenance'):
+        return None
+    n = datetime.now(WIB)
+    return ("🚧 <b>TOKO SEDANG MAINTENANCE</b>\n\n" + _esc(str(c.get('maintenance_msg'))) + "\n\n"
+            "🗓 " + _HARI_ID[n.weekday()] + ", " + n.strftime('%d-%m-%Y') + "\n⏰ " + n.strftime('%H:%M:%S') + " WIB\n\n"
+            "Terima kasih sudah menunggu 🙏")
+
+
+def _pay_down_bot(kind):
+    c = _cfg_all()
+    if kind == 'QRIS' and c.get('qris_down'):
+        return 'QRIS'
+    if kind == 'TRANSFER' and c.get('dana_down') and c.get('gopay_down'):
+        return 'DANA/GoPay'
+    return ''
+
+
+def _pay_down_text(nama):
+    return "⚠️ Mohon maaf, metode pembayaran " + nama + " sedang mengalami error / kendala teknis sementara. Silakan pilih metode pembayaran lain."
+
+
+def _susp_bot(chat_id):
+    api = _api()
+    try:
+        return api.suspended_until(chat_id) if api else 0
+    except Exception as e:
+        log_error('_susp_bot', e)
+        return 0
+
+
+def _pick_unique_code_bot():
+    used = set()
+    for p in _read_all_orders():
+        if len(p) >= 8 and p[7].strip() == 'PENDING' and (len(p) < 10 or p[9] != 'POIN'):
+            d = ''.join(ch for ch in p[5] if ch.isdigit())
+            if d:
+                used.add(int(d) % 1000)
+    free = [c for c in range(101, 500) if c not in used]
+    return random.choice(free or list(range(101, 500)))
+
+
+# ---------- wishlist restock (stok naik dari 0) ----------
+_write_all_stocks_raw = _write_all_stocks
+
+
+def _write_all_stocks(stocks):
+    old = _read_all_stocks()
+    _write_all_stocks_raw(stocks)
+    try:
+        kodes = stocks_restocked_from_zero(old, stocks)
+        if kodes:
+            allp = get_all_paket_combined()
+
+            def _run():
+                for k in kodes:
+                    nama = allp.get(k, {}).get('nama', k)
+                    for uid in favorite_users_of(k)[:300]:
+                        try:
+                            _write_inbox(uid, 'restock', '🔥 Favoritmu restock!', nama + ' tersedia lagi. Buruan order!')
+                            bot.send_message(uid, "🔥 <b>FAVORITMU RESTOCK!</b>\n\n📦 " + _esc(nama) + " tersedia lagi.\nBuruan order sebelum habis lagi!", parse_mode="HTML")
+                            time.sleep(0.05)
+                        except Exception as e:
+                            log_error('wishlist_bot', e)
+            threading.Thread(target=_run, daemon=True).start()
+    except Exception as e:
+        log_error('wishlist_hook_bot', e)
+
+
+# ---------- /batal ----------
+@bot.message_handler(commands=['draw', 'spin'])
+def cmd_draw(message):
+    chat_id = message.chat.id
+    if is_banned(chat_id) or is_spam_command(chat_id):
+        return
+    save_user(chat_id)
+    ok, txt = draw_status_text(chat_id)
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    if ok:
+        markup.add(types.InlineKeyboardButton("🎰 SPIN SEKARANG!", callback_data='spin_now'))
+        bot.send_message(chat_id, "🎰 <b>LUCKY DRAW HARIAN</b>\n\nKamu punya <b>1 kesempatan spin</b> hari ini!\n(Database spin sama dengan APK — spin di salah satu = terpakai di keduanya.)", parse_mode="HTML", reply_markup=markup)
+    else:
+        bot.send_message(chat_id, "🎰 <b>LUCKY DRAW HARIAN</b>\n\n" + _esc(txt) + "\n\n💡 Cooldown dipakai bersama APK, jadi tidak bisa spin dua kali.", parse_mode="HTML")
+
+
+@bot.message_handler(commands=['batal', 'cancel'])
+def cmd_batal(message):
+    cid = message.chat.id
+    for d in (pending_poin_edit, pending_harga_edit, pending_reply, pending_flow):
+        d.pop(cid, None)
+    bot.reply_to(message, "✅ Semua proses yang sedang berjalan dibatalkan. Bot siap dipakai lagi.")
+
+
+# ---------- /chat (admin -> 1 user) + jembatan balasan ----------
+def _resolve_target(token):
+    token = token.strip()
+    if token.isdigit():
+        return int(token)
+    api = _api()
+    if api and token.startswith('@'):
+        cid, row = api.user_map_find_username(token)
+        if cid:
+            return int(cid)
+    return None
+
+
+@bot.message_handler(commands=['chat'])
+def cmd_chat(message):
+    if not is_super_admin(message.chat.id):
+        return
+    parts = message.text.split(None, 2)
+    if len(parts) < 3:
+        bot.reply_to(message, "Format: <code>/chat @username pesan</code> atau <code>/chat 123456789 pesan</code>", parse_mode="HTML")
+        return
+    target = _resolve_target(parts[1])
+    if not target:
+        bot.reply_to(message, "❌ User tidak ditemukan di user_map. Pakai ID angka atau minta user /start dulu.")
+        return
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton("💬 Balas Admin", callback_data="qreply"))
+    try:
+        bot.send_message(target, "💬 <b>Pesan dari Admin Pakel Store</b>\n\n" + _esc(parts[2]), parse_mode="HTML", reply_markup=markup)
+    except Exception as e:
+        bot.reply_to(message, "❌ Gagal kirim (user belum /start atau memblokir bot): " + _esc(str(e)[:120]))
+        return
+    api = _api()
+    if api:
+        try:
+            api.chat_admin_post(str(target), parts[2], notify_user=False)
+        except Exception as e:
+            log_error('cmd_chat_api', e)
+    audit_log('CHAT_ADMIN', target, parts[2][:80])
+    bot.reply_to(message, "✅ Terkirim ke <code>" + str(target) + "</code> (Telegram + chat APK).", parse_mode="HTML")
+
+
+def handle_qreply_cb(call):
+    pending_reply[call.from_user.id] = time.time()
+    try:
+        bot.answer_callback_query(call.id, "Ketik balasanmu sekarang")
+        bot.send_message(call.from_user.id, "✍️ Ketik balasanmu untuk admin sekarang (atau /batal). Pesan juga muncul di menu Chat APK.")
+    except Exception as e:
+        log_error('handle_qreply_cb', e)
+
+
+def _tid_of(msg):
+    t = (msg.text or msg.caption or '')
+    m = _re2.search(r'TID:(\d{8,15})', t)
+    return m.group(1) if m else None
+
+
+def _is_bridge_reply(m):
+    try:
+        return (m.chat.type == 'private' and is_any_admin(m.from_user.id) and m.reply_to_message is not None
+                and _tid_of(m.reply_to_message) is not None)
+    except Exception:
+        return False
+
+
+@bot.message_handler(func=_is_bridge_reply, content_types=['text', 'document', 'photo'])
+def handle_admin_bridge_reply(message):
+    api = _api()
+    thread = _tid_of(message.reply_to_message)
+    if not api or not thread:
+        bot.reply_to(message, "❌ API belum termuat.")
+        return
+    try:
+        if message.content_type == 'text':
+            api.chat_admin_post(thread, message.text)
+        else:
+            if message.content_type == 'photo':
+                fid, fname = message.photo[-1].file_id, 'foto.jpg'
+            else:
+                fid, fname = message.document.file_id, (message.document.file_name or 'file')
+            info = bot.get_file(fid)
+            data = bot.download_file(info.file_path)
+            ok, msg = api.chat_admin_post_file(thread, fname, data, message.caption or '')
+            if not ok:
+                bot.reply_to(message, "❌ " + _esc(msg))
+                return
+        audit_log('CHAT_REPLY', thread, 'admin via telegram')
+        bot.reply_to(message, "✅ Terkirim ke user (chat APK).")
+    except Exception as e:
+        log_error('handle_admin_bridge_reply', e)
+        bot.reply_to(message, "❌ Gagal: " + _esc(str(e)[:150]))
+
+
+def _is_pending_reply(m):
+    try:
+        return (m.chat.type == 'private' and m.from_user.id in pending_reply and m.text and not m.text.startswith('/')
+                and time.time() - pending_reply[m.from_user.id] < 300)
+    except Exception:
+        return False
+
+
+@bot.message_handler(func=_is_pending_reply, content_types=['text'])
+def handle_user_quick_reply(message):
+    pending_reply.pop(message.from_user.id, None)
+    api = _api()
+    try:
+        if api:
+            api.chat_user_post(str(message.from_user.id), message.text[:1500])
+        else:
+            bot.send_message(ADMIN_TELEGRAM_ID, "💬 Balasan dari " + str(message.from_user.id) + ":\n" + message.text[:1500])
+        bot.reply_to(message, "✅ Terkirim ke admin.")
+    except Exception as e:
+        log_error('handle_user_quick_reply', e)
+        bot.reply_to(message, "❌ Gagal mengirim, coba lagi.")
+
+
+# ---------- backup / restore ----------
+@bot.message_handler(commands=['backupnow'])
+def cmd_backupnow(message):
+    if not is_super_admin(message.chat.id):
+        return
+    api = _api()
+    if not api:
+        bot.reply_to(message, "❌ API belum termuat.")
+        return
+    bot.reply_to(message, "⏳ Membuat backup semua data...")
+
+    def _run():
+        sent, total = api.send_backup_to_admin('/backupnow')
+        audit_log('BACKUP', message.chat.id, str(sent) + '/' + str(total))
+        bot.send_message(message.chat.id, "✅ Backup terkirim: " + str(sent) + "/" + str(total) + " file ZIP." if total else "ℹ️ Tidak ada data untuk dibackup.")
+    threading.Thread(target=_run, daemon=True).start()
+
+
+@bot.message_handler(commands=['restore'])
+def cmd_restore(message):
+    if not is_super_admin(message.chat.id):
+        return
+    rep = message.reply_to_message
+    if not rep or not rep.document:
+        bot.reply_to(message, "↩️ Reply dokumen backup (<code>.zip</code> / <code>.txt</code> / <code>.json</code>) lalu ketik <b>/restore</b>.", parse_mode="HTML")
+        return
+    name = rep.document.file_name or ''
+    try:
+        info = bot.get_file(rep.document.file_id)
+        data = bot.download_file(info.file_path)
+        if name.lower().endswith('.zip'):
+            restored, rejected = restore_from_zip_bytes(data)
+        elif name.lower().endswith(('.txt', '.json')):
+            restored, rejected = restore_files([(os.path.basename(name), data)])
+        else:
+            bot.reply_to(message, "❌ Hanya .zip / .txt / .json.")
+            return
+        audit_log('RESTORE', message.chat.id, name + ' -> ' + str(len(restored)) + ' file')
+        txt = "✅ <b>RESTORE SELESAI</b>\nDipulihkan: <b>" + str(len(restored)) + "</b> file\n" + "\n".join("• " + _esc(x) for x in restored[:25])
+        if rejected:
+            txt += "\n\n⚠️ Ditolak:\n" + "\n".join("• " + _esc(x) for x in rejected[:10])
+        txt += "\n\n💾 Snapshot kondisi sebelumnya disimpan di restore_snapshots/."
+        bot.reply_to(message, txt, parse_mode="HTML")
+    except Exception as e:
+        log_error('cmd_restore', e)
+        bot.reply_to(message, "❌ Restore gagal (data lama tetap aman): " + _esc(str(e)[:200]))
+
+
+# ---------- perintah admin yang dijalankan oleh mesin command API ----------
+_BRIDGE_CMDS = ['ceksehat', 'setconfig', 'setdana', 'setgopay', 'setqris', 'setwa', 'maintenance', 'pay', 'autopilot',
+                'strike', 'unban', 'strikes', 'garansi', 'omzet', 'config', 'announce', 'threads', 'sessions', 'kick',
+                'audit', 'gc', 'clean']
+
+
+@bot.message_handler(commands=_BRIDGE_CMDS)
+def cmd_bridge(message):
+    if not is_super_admin(message.chat.id):
+        return
+    api = _api()
+    if not api:
+        bot.reply_to(message, "❌ API belum termuat.")
+        return
+    cmd = _re2.sub(r'^(/\w+)@\w+', r'\1', message.text.strip())
+    try:
+        out = api._run_cmd_x(cmd)
+        if out is None:
+            bot.reply_to(message, "❓ Command tidak dikenal.")
+            return
+        icon = {'ok': '✅', 'err': '❌', 'info': 'ℹ️', 'out': ''}
+        text = "\n".join((icon.get(t, '') + ' ' + x).strip() for t, x in out)
+        bot.reply_to(message, "<pre>" + _esc(text[:3800]) + "</pre>", parse_mode="HTML")
+        audit_log('CMD_BOT', message.chat.id, cmd[:100])
+    except Exception as e:
+        log_error('cmd_bridge', e)
+        bot.reply_to(message, "❌ Error: " + _esc(str(e)[:200]))
+
+
+@bot.message_handler(commands=['stopflashsale'])
+def cmd_stopflashsale(message):
+    if not is_super_admin(message.chat.id):
+        return
+    clear_flashsale()
+    api = _api()
+    if api:
+        api._flash_was[0] = False
+        api._flash_announce('stop')
+    bot.reply_to(message, "✅ Flash sale dihentikan + broadcast berakhir dikirim.")
+
+
+@bot.message_handler(commands=['exportcsv'])
+def cmd_exportcsv(message):
+    if not is_super_admin(message.chat.id):
+        return
+    try:
+        buf = io.StringIO()
+        w = _csv.writer(buf)
+        w.writerow(['chat_id', 'tanggal', 'hari', 'jam', 'paket', 'harga', 'resi', 'status', 'ts', 'metode', 'poin', 'admin_msg'])
+        n = 0
+        for p in _read_all_orders():
+            w.writerow(p[:12])
+            n += 1
+        data = io.BytesIO(buf.getvalue().encode('utf-8-sig'))
+        data.name = 'orders_' + datetime.now(WIB).strftime('%Y%m%d') + '.csv'
+        bot.send_document(message.chat.id, data, caption="📤 Export " + str(n) + " order (CSV, buka dengan Excel).")
+        audit_log('EXPORT_CSV', message.chat.id, str(n))
+    except Exception as e:
+        log_error('cmd_exportcsv', e)
+        bot.reply_to(message, "❌ Gagal export: " + _esc(str(e)[:150]))
+
+
+F_SCHEDULE = os.path.join(DATA_DIR, "schedule_bc.txt")
+
+
+@bot.message_handler(commands=['schedulebc'])
+def cmd_schedulebc(message):
+    if not is_super_admin(message.chat.id):
+        return
+    parts = message.text.split(None, 2)
+    if len(parts) >= 2 and parts[1].lower() == 'list':
+        try:
+            lines = [ln.strip() for ln in open(F_SCHEDULE, encoding='utf-8') if ln.strip()]
+        except FileNotFoundError:
+            lines = []
+        txt = "📅 <b>BC TERJADWAL</b>\n\n" + ("\n".join("• " + datetime.fromtimestamp(int(l.split('|', 1)[0]), WIB).strftime('%d-%m %H:%M') + " — " + _esc(l.split('|', 1)[1][:60]) for l in lines if '|' in l) or "(kosong)")
+        bot.reply_to(message, txt, parse_mode="HTML")
+        return
+    m = _re2.fullmatch(r'([01]?\d|2[0-3]):([0-5]\d)', parts[1]) if len(parts) >= 3 else None
+    if not m:
+        bot.reply_to(message, "Format: <code>/schedulebc 19:30 pesan broadcast</code> (jam WIB)\n<code>/schedulebc list</code>", parse_mode="HTML")
+        return
+    now = datetime.now(WIB)
+    when = now.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
+    if when <= now:
+        when += timedelta(days=1)
+    with safe_write_file(F_SCHEDULE, 'a', encoding='utf-8') as f:
+        f.write(str(int(when.timestamp())) + '|' + parts[2].replace('\n', ' ').replace('|', '/')[:900] + '\n')
+    audit_log('SCHEDULE_BC', message.chat.id, when.strftime('%d-%m %H:%M'))
+    bot.reply_to(message, "✅ Broadcast dijadwalkan: <b>" + when.strftime('%d-%m-%Y %H:%M') + " WIB</b>", parse_mode="HTML")
+
+
+def _run_due_schedules():
+    try:
+        lines = [ln.strip() for ln in open(F_SCHEDULE, encoding='utf-8') if ln.strip()]
+    except FileNotFoundError:
+        return
+    now = time.time()
+    keep, due = [], []
+    for ln in lines:
+        try:
+            ts, msg = ln.split('|', 1)
+            (due if int(ts) <= now else keep).append((int(ts), msg))
+        except ValueError:
+            continue
+    if not due:
+        return
+    _write_lines_atomic(F_SCHEDULE, [str(t) + '|' + m + '\n' for t, m in keep])
+    try:
+        with open(F_USERS, 'r', encoding='utf-8') as f:
+            users = {ln.strip() for ln in f if ln.strip() and not ln.startswith('-')}
+    except FileNotFoundError:
+        users = set()
+    for _, msg in due:
+        api = _api()
+        if api:
+            api._bc_all_inbox('📢 Pengumuman', msg[:250])
+        for uid in users:
+            try:
+                bot.send_message(uid, "📢 <b>PENGUMUMAN</b>\n\n" + _esc(msg), parse_mode="HTML")
+                time.sleep(0.05)
+            except Exception as e:
+                log_error('schedule_bc_send', e)
+
+
+# ---------- cek struk (siapa pun boleh verifikasi) ----------
+@bot.message_handler(commands=['cekstruk'])
+def cmd_cekstruk(message):
+    parts = message.text.split()
+    if len(parts) < 3:
+        bot.reply_to(message, "Format: <code>/cekstruk PKL-MLBB-12345 KODESTRUK</code>", parse_mode="HTML")
+        return
+    resi, sig = parts[1].upper(), parts[2].upper()
+    for p in _read_all_orders():
+        if p[6].strip().upper() == resi and p[7].strip() == 'BERHASIL':
+            import hmac as _h
+            if _h.compare_digest(receipt_sig(resi, p[0], p[4], p[5]), sig):
+                bot.reply_to(message, "✅ <b>STRUK ASLI</b>\n📦 " + _esc(p[4]) + "\n💵 " + _esc(p[5]) + "\n📅 " + p[1] + "\n👤 User***" + p[0][-4:], parse_mode="HTML")
+                return
+            break
+    bot.reply_to(message, "❌ <b>Struk TIDAK valid</b> (resi tidak ada / kode tidak cocok). Kemungkinan palsu.", parse_mode="HTML")
+
+
+def _state_janitor():
+    """Reset otomatis state yang menggantung >5 menit + bersihkan memori + jalankan BC terjadwal."""
+    while True:
+        time.sleep(30)
+        try:
+            now = time.time()
+            for d in (pending_poin_edit, pending_harga_edit, pending_reply, pending_flow):
+                for k in list(d.keys()):
+                    v = d.get(k)
+                    ts = v if isinstance(v, (int, float)) else (v.get('ts', 0) if isinstance(v, dict) else 0)
+                    if ts and now - ts > 300:
+                        d.pop(k, None)
+            for d in (last_command_time, last_callback_time, last_photo_time, last_voucher_time, _um_last):
+                for k in list(d.keys()):
+                    if now - d[k] > 3600:
+                        d.pop(k, None)
+            for k in list(_spam_tracker.keys()):
+                _spam_tracker[k] = [t for t in _spam_tracker[k] if now - t < _SPAM_WINDOW]
+                if not _spam_tracker[k]:
+                    _spam_tracker.pop(k, None)
+            _run_due_schedules()
+            flush_pending_testi()
+        except Exception as e:
+            log_error('_state_janitor', e)
+
+
+threading.Thread(target=_state_janitor, name='bot-janitor', daemon=True).start()
+
 
 @bot.message_handler(func=lambda message: not (message.text and message.text.startswith('/')), content_types=['text'])
 def handle_text_and_reviews(message):
@@ -5325,7 +5952,7 @@ def handle_text_and_reviews(message):
                 data_rev = f.read().strip().split('|')
             if len(data_rev) == 2:
                 resi_c, rating_c = data_rev
-                save_user_review(chat_id, rating_c, txt)
+                save_user_review(chat_id, rating_c, txt, resi_c)
                 try:
                     os.remove(review_flag_file)
                 except Exception as _e:
@@ -5362,6 +5989,7 @@ def handle_photo(message):
         bot.reply_to(message, "⚠️ Santai kak, tunggu sebentar ya 🙏")
         return
     save_user(message.chat.id)
+    _um_touch(message.from_user)
     user = message.from_user
     resi_unik, order_status = get_latest_user_order_data(message.chat.id)
     if order_status == "EXPIRED":
@@ -5609,7 +6237,7 @@ def read_paket_override():
 def write_paket_override(ov):
     try:
         tmp = F_PAKET_OVERRIDE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        with safe_write_file(tmp, "w", encoding="utf-8") as f:
             for k, v in ov.items():
                 f.write(k + "|" + str(v['harga']) + "|" + str(v['poin']) + "\n")
         os.replace(tmp, F_PAKET_OVERRIDE)
@@ -5678,7 +6306,7 @@ def save_custom_paket(paket_dict):
         for kode, p in paket_dict.items():
             rows.append(f"{kode}|{p['nama']}|{p['harga']}|{p['poin']}|{p['deskripsi']}|{p['kategori']}|{p['stok']}")
         tmp = F_CUSTOM_PAKET + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
+        with safe_write_file(tmp, "w", encoding="utf-8") as f:
             f.write("\n".join(rows) + ("\n" if rows else ""))
         os.replace(tmp, F_CUSTOM_PAKET)
         return True
@@ -5704,7 +6332,7 @@ def read_blacklist():
 
 def save_blacklist(bl):
     try:
-        with open(F_BLACKLIST, "w", encoding="utf-8") as f:
+        with safe_write_file(F_BLACKLIST, "w", encoding="utf-8") as f:
             f.write("\n".join(sorted(bl)) + ("\n" if bl else ""))
         return True
     except Exception as e:
@@ -5731,6 +6359,8 @@ def get_all_paket_combined():
         }
     custom = read_custom_paket()
     for kode, p in custom.items():
+        if kode in bl:
+            continue   # FIX: paket custom yang di-OFF (blacklist) tidak boleh muncul di katalog/rotasi testimoni
         p['is_custom'] = True
         p['harga_str'] = "Rp " + format(p['harga'], ",").replace(",", ".")
         p['stok'] = get_stock(kode)
@@ -5746,7 +6376,7 @@ def get_all_paket_combined():
 def write_restock_log(kode, stok_lama, stok_baru, trigger="manual"):
     try:
         now_str = datetime.now(WIB).strftime('%d-%m-%Y %H:%M:%S')
-        with open(F_RESTOCK_LOG, "a", encoding="utf-8") as f:
+        with safe_write_file(F_RESTOCK_LOG, "a", encoding="utf-8") as f:
             f.write(f"{now_str}|{kode}|{stok_lama}|{stok_baru}|{trigger}\n")
     except Exception as e:
         log_error("write_restock_log", e)
@@ -5770,7 +6400,7 @@ def broadcast_restock(kode, stok_lama, stok_baru, trigger="manual"):
             f"📊 Stok: <b>{stok_lama}</b> → <b>{stok_baru}</b>\n"
             f"⏱️ Waktu: {now_str}\n\n"
             f"⚡ Buruan order sebelum kehabisan!\n"
-            f"🛒 Checkout: @{bot.get_me().username}"
+            f"🛒 Checkout: @{_bot_username()}"
         )
         # 1. Broadcast ke semua user
         try:
@@ -5819,106 +6449,85 @@ def cmd_buatpaket(message):
     if not is_super_admin(message.chat.id):
         bot.reply_to(message, "⚠️ Command ini khusus admin utama!")
         return
-    text = message.text.replace('/buatpaket', '').strip()
+    text = message.text.replace('/buatpaket', '', 1).strip()
     if not text:
         bot.reply_to(message,
-            "📝 <b>CARA PAKAI /buatpaket:</b>\n\n"
-            "<code>/buatpaket kode|nama|harga|poin|deskripsi|kategori|stok</code>\n\n"
-            "<b>Contoh:</b>\n"
-            "<code>/buatpaket buy_mega|Mega Sultan|300000|120|Damage dewa|sultan|50</code>\n\n"
-            "<b>Kategori:</b> sultan / pro / safe / murah\n"
-            "<b>Pemisah:</b> tanda pipe (|)\n"
-            "<b>Deskripsi kosong:</b> tulis tanda strip (-)",
+            "📝 <b>CARA PAKAI /buatpaket</b>\n\n"
+            "<b>Mode CEPAT (semua otomatis):</b>\n"
+            "<code>/buatpaket Mega Sultan Dewa|300000|Damage dewa</code>\n"
+            "→ kode, kategori, poin, stok dibuat otomatis\n\n"
+            "<b>Mode LENGKAP:</b>\n"
+            "<code>/buatpaket kode|nama|harga|poin|deskripsi|kategori|stok</code>\n"
+            "Contoh: <code>/buatpaket buy_mega|Mega Sultan|300000|0|Damage dewa|auto|0</code>\n\n"
+            "• Kategori: sultan / pro / safe / murah / <b>auto</b>\n"
+            "• Poin 0 = otomatis dari harga, Stok 0 = otomatis dari harga\n"
+            "• Deskripsi kosong: tulis tanda strip (-)",
             parse_mode="HTML")
         return
     try:
         parts = [p.strip() for p in text.split('|')]
-        if len(parts) < 7:
-            bot.reply_to(message, f"❌ Format salah! Butuh 7 bagian dipisah <code>|</code>. Kamu kasih {len(parts)}.", parse_mode="HTML")
+        if len(parts) >= 7:
+            kode = parts[0].lower().replace(' ', '_')
+            nama, harga, poin = parts[1], int(parts[2]), int(parts[3])
+            deskripsi, kategori, stok = parts[4], parts[5].lower(), int(parts[6])
+        elif 2 <= len(parts) <= 4:
+            nama, harga = parts[0], int(parts[1])
+            deskripsi = parts[2] if len(parts) > 2 else '-'
+            kode = parts[3].lower().replace(' ', '_') if len(parts) > 3 else ''
+            poin, kategori, stok = 0, 'auto', 0
+        else:
+            bot.reply_to(message, "❌ Format salah. Kirim <code>/buatpaket</code> untuk contoh.", parse_mode="HTML")
             return
-        kode = parts[0].lower().replace(' ', '_').replace('|', '_')
-        nama = parts[1].replace('|', '/')
-        harga = int(parts[2])
-        poin = int(parts[3])
-        deskripsi = parts[4] if parts[4] != '-' else "🎯 Paket custom"
-        deskripsi = deskripsi.replace('|', '/').replace('\n', ' ').replace('\r', ' ').strip()
-        nama = nama.replace('\n', ' ').replace('\r', ' ').strip()
-        kategori = parts[5].lower()
-        stok = int(parts[6])
-        if kategori not in ['sultan', 'pro', 'safe', 'murah']:
-            bot.reply_to(message, "❌ Kategori harus: sultan / pro / safe / murah")
+        nama = nama.replace('|', '/').replace('\n', ' ').replace('\r', ' ').strip()
+        deskripsi = (deskripsi if deskripsi != '-' else "🎯 Paket custom").replace('|', '/').replace('\n', ' ').replace('\r', ' ').strip()
+        if not kode:
+            slug = _re2.sub(r'[^a-z0-9]+', '_', nama.lower()).strip('_')[:24] or 'paket'
+            base, kode, i = 'buy_' + slug, 'buy_' + slug, 2
+            while kode in MASTER_PAKET or kode in read_custom_paket():
+                kode = base + '_' + str(i)
+                i += 1
+        if not _re2.match(r'^[a-z0-9_]+$', kode) or not 3 <= len(kode) <= 30:
+            bot.reply_to(message, "❌ Kode 3-30 karakter: a-z, 0-9, _.")
             return
-        if harga <= 0:
-            bot.reply_to(message, "❌ Harga harus > 0")
-            return
-        # ==== VALIDASI LENGKAP ====
-        import re as _re
-        if not _re.match(r'^[a-z0-9_]+$', kode):
-            bot.reply_to(message, "❌ Kode tidak valid! Hanya boleh: a-z, 0-9, _. Contoh: buy_mega")
-            return
-        if len(kode) < 3 or len(kode) > 30:
-            bot.reply_to(message, "❌ Kode harus 3-30 karakter.")
-            return
-        nama = nama.replace('\n', ' ').replace('\r', ' ').strip()
-        if len(nama) < 3 or len(nama) > 80:
+        if not 3 <= len(nama) <= 80:
             bot.reply_to(message, "❌ Nama harus 3-80 karakter.")
             return
-        if harga <= 0 or harga > 100000000:
-            bot.reply_to(message, "❌ Harga harus 1 - 100.000.000.")
+        if not 0 < harga <= 100000000 or not 0 <= poin <= 100000 or not 0 <= stok <= 100000:
+            bot.reply_to(message, "❌ Harga 1-100jt, poin 0-100rb, stok 0-100rb.")
             return
-        if poin < 0 or poin > 100000:
-            bot.reply_to(message, "❌ Poin harus 0 - 100.000.")
-            return
-        if stok < 0 or stok > 100000:
-            bot.reply_to(message, "❌ Stok harus 0 - 100.000.")
-            return
-        deskripsi = deskripsi.replace('\n', ' ').replace('\r', ' ').strip()
-        if len(deskripsi) > 500:
-            deskripsi = deskripsi[:497] + "..."
-        if len(deskripsi) < 3:
-            deskripsi = "🎯 Paket custom"
-        # Cek duplikat
-        if kode in MASTER_PAKET:
-            bot.reply_to(message, "❌ Kode <code>" + kode + "</code> bentrok dengan paket default!", parse_mode="HTML")
-            return
-        try:
-            _existing = read_custom_paket()
-            if kode in _existing:
-                bot.reply_to(message, "❌ Kode <code>" + kode + "</code> udah ada!", parse_mode="HTML")
-                return
-        except Exception as _e:
-            log_error("ignored", _e)
-        # ==== END VALIDASI ====
-        data = {'nama': nama, 'harga': harga, 'poin': poin, 'deskripsi': deskripsi, 'kategori': kategori, 'stok': stok}
-        saved, err = _atomic_add_custom_paket(kode, data)
+        if kategori not in ('sultan', 'pro', 'safe', 'murah'):
+            kategori = detect_kategori(nama, harga)
+        auto_info = []
+        if poin <= 0:
+            poin = suggest_poin(harga)
+            auto_info.append("poin")
+        if stok <= 0:
+            stok = suggest_stok(harga)
+            auto_info.append("stok")
+        deskripsi = (deskripsi[:497] + "...") if len(deskripsi) > 500 else deskripsi
+        saved, err = _atomic_add_custom_paket(kode, {'nama': nama, 'harga': harga, 'poin': poin, 'deskripsi': deskripsi, 'kategori': kategori, 'stok': stok})
         if not saved:
             bot.reply_to(message, "❌ " + err, parse_mode="HTML")
             return
         _atomic_set_stock(kode, stok)
-        if saved:
-            _total_paket = len(_get_all_paket_sorted())
-            _total_pages = max(1, (_total_paket + 3) // 4)
-            bot.reply_to(message,
-                f"✅ <b>PAKET BERHASIL DIBUAT!</b>\n\n"
-                f"📦 Kode: <code>{kode}</code>\n"
-                f"🏷️ Nama: <b>{nama}</b>\n"
-                f"💰 Harga: Rp {format(harga, ',').replace(',', '.')}\n"
-                f"🪙 Poin: {poin}\n"
-                f"📁 Kategori: {kategori}\n"
-                f"📊 Stok: {stok}\n\n"
-                f"🌐 <b>AUTO-SYNC:</b>\n"
-                f"  ✅ Bot: /katalog → halaman <b>terakhir</b>\n"
-                f"  ✅ APK PakelStore (auto-refresh 60s)\n"
-                f"\n📊 Total: <b>{_total_paket} paket</b> ({_total_pages} halaman)",
-                parse_mode="HTML")
-            print(f"[BOT] ✅ Custom paket dibuat: {kode}")
-        else:
-            bot.reply_to(message, "❌ Gagal simpan paket!")
+        api = _api()
+        if api:
+            api.announce_new_paket(kode, nama, kategori, harga, poin, stok)
+        audit_log('PAKET_BARU', message.chat.id, kode + ' ' + nama)
+        total = len(_get_all_paket_sorted())
+        bot.reply_to(message,
+            "✅ <b>PAKET BERHASIL DIBUAT!</b>\n\n"
+            "📦 Kode: <code>" + kode + "</code>\n🏷️ Nama: <b>" + _esc(nama) + "</b>\n"
+            "💰 Harga: Rp " + _rp(harga) + "\n🪙 Poin: " + str(poin) + "\n📁 Kategori: <b>" + kategori + "</b>\n📊 Stok: " + str(stok) + "\n"
+            + ("🤖 Otomatis: " + ", ".join(auto_info) + "\n" if auto_info else "") +
+            "\n🌐 <b>AUTO-SYNC:</b> katalog bot ✅ · APK ✅ (badge 🆕 48 jam, masuk Paket Terlaris) · broadcast Telegram + inbox + banner ✅\n"
+            "📊 Total: <b>" + str(total) + " paket</b>",
+            parse_mode="HTML")
     except ValueError as e:
-        bot.reply_to(message, f"❌ Format angka salah: {e}")
+        bot.reply_to(message, "❌ Format angka salah: " + _esc(str(e)))
     except Exception as e:
         log_error("cmd_buatpaket", e)
-        bot.reply_to(message, f"❌ Error: {e}")
+        bot.reply_to(message, "❌ Error: " + _esc(str(e)[:150]))
 
 
 # =====================================================================================
@@ -6355,7 +6964,7 @@ def cmd_unblock(message):
             with open(F_BLOCKED, "r", encoding="utf-8") as f:
                 lines = [ln for ln in f if ln.strip()]
             kept = [ln for ln in lines if not ln.startswith(uid + "|")]
-            with open(F_BLOCKED, "w", encoding="utf-8") as f:
+            with safe_write_file(F_BLOCKED, "w", encoding="utf-8") as f:
                 f.writelines(kept)
         _spam_tracker.pop(uid, None)
         bot.reply_to(message, "OK User " + uid + " di-unblock.")
@@ -6438,7 +7047,7 @@ def cmd_fixcustompaket(message):
             shutil.copy2(F_CUSTOM_PAKET, F_CUSTOM_PAKET + ".corruptbak")
         except Exception as _e:
             log_error("ignored", _e)
-        with open(F_CUSTOM_PAKET, "w", encoding="utf-8") as f:
+        with safe_write_file(F_CUSTOM_PAKET, "w", encoding="utf-8") as f:
             f.writelines(valid_rows)
         bot.reply_to(
             message,

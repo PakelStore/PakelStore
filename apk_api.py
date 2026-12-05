@@ -14,6 +14,7 @@ import hashlib
 import secrets
 from datetime import datetime, timezone, timedelta
 import sys
+import shutil
 import html
 import hmac
 import re
@@ -47,7 +48,7 @@ F_STOCKS = os.path.join(DATA_DIR, "stocks.txt")
 F_FLASHSALE = os.path.join(DATA_DIR, "flashsale.txt")
 F_COUPONS = os.path.join(DATA_DIR, "coupons.txt")
 F_REFERRALS = os.path.join(DATA_DIR, "referrals.txt")
-F_SPINLOG = os.path.join(DATA_DIR, "spin_log.txt")
+F_SPINLOG = os.path.join(DATA_DIR, "draw_cooldown.txt")   # 1 database dengan bot (/draw)
 F_PROOFS = os.path.join(DATA_DIR, "proofs")
 F_LASTTIER = os.path.join(DATA_DIR, "last_tier.txt")
 # ---- FILE BARU v7 ----
@@ -117,7 +118,7 @@ KATEGORI_MAP = {
 
 app = Flask(__name__)
 CORS(app)
-app.config['MAX_CONTENT_LENGTH'] = 12 * 1024 * 1024   # 12 MB (foto bukti transfer)
+app.config['MAX_CONTENT_LENGTH'] = 22 * 1024 * 1024   # 22 MB (bukti transfer & lampiran chat maks 20 MB)
 
 VALID_PAYMENT_METHODS = {'TRANSFER', 'QRIS', 'POIN', 'DANA', 'GOPAY', 'SAWERIA'}
 # Fake testimoni: default tetap ON (perilaku lama). Set FAKE_TESTIMONI=0 di env untuk mematikan.
@@ -457,6 +458,188 @@ def _auth_fail(code, msg, status, **extra):
     return jsonify(d), status
 
 
+# =====================================================================================
+#  BLOK B — AKUN + PASSWORD, 5 JENIS KODE (login/register/reset/reset_confirm/logout)
+# =====================================================================================
+F_ACCOUNTS = os.path.join(DATA_DIR, "accounts.txt")
+PBKDF2_ITER = 120000
+_acc_cache = {'sig': None, 'rows': {}}
+_pw_ok = {}          # "chat:device" -> expiry (password sudah benar, boleh minta kode login)
+_reset_tok = {}      # chat -> {tok, dev, exp}
+_lock_until = {}     # kunci sementara 5 menit (key bebas)
+_pw_fail = {}        # "chat|ip" -> [timestamp gagal]
+_pw_fail_chat = {}   # chat -> [timestamp gagal]
+_pw_alert_cool = {}
+
+_PURPOSE_TXT = {
+    'login': ("🔐 <b>KODE LOGIN PAKEL STORE</b>", "<b>masuk (login)</b> ke APK Pakel Store"),
+    'logout': ("🚨 <b>KODE LOGOUT PERANGKAT LAIN</b>", "<b>mengeluarkan perangkat lain</b> dari akunmu di APK Pakel Store"),
+    'register': ("🆕 <b>KODE DAFTAR AKUN PAKEL STORE</b>", "<b>membuat akun baru</b> di APK Pakel Store"),
+    'reset': ("🔑 <b>KODE LUPA PASSWORD</b>", "<b>memverifikasi permintaan reset password</b> akunmu"),
+    'reset_confirm': ("✅ <b>KODE KONFIRMASI UBAH PASSWORD</b>", "<b>mengonfirmasi perubahan password</b> akunmu"),
+}
+_PW_RE = re.compile(r'^[\x21-\x7E]{8,64}$')
+
+
+def pw_level(pw):
+    """0 = Lemah/tidak valid, 1 = Sedang, 2 = Kuat. Wajib: 8-64 karakter, ada huruf besar & angka."""
+    pw = str(pw or '')
+    if not _PW_RE.match(pw):
+        return 0
+    if not (re.search(r'[A-Z]', pw) and re.search(r'\d', pw)):
+        return 0
+    pts = (1 if re.search(r'[a-z]', pw) else 0) + (1 if re.search(r'[^A-Za-z0-9]', pw) else 0) \
+        + (1 if len(pw) >= 10 else 0) + (1 if len(pw) >= 12 else 0)
+    return 2 if pts >= 3 else 1
+
+
+def _acc_load():
+    with accounts_lock:
+        try:
+            st = os.stat(F_ACCOUNTS)
+            sig = (st.st_mtime_ns, st.st_size)
+        except FileNotFoundError:
+            sig = None
+        if sig != _acc_cache['sig']:
+            rows = {}
+            if sig is not None:
+                with open(F_ACCOUNTS, 'r', encoding='utf-8') as f:
+                    for ln in f:
+                        p = ln.rstrip('\n').split('|')
+                        if len(p) >= 5 and p[0].isdigit():
+                            rows[p[0]] = {'salt': p[1], 'hash': p[2], 'created': p[3], 'updated': p[4]}
+            _acc_cache['sig'] = sig
+            _acc_cache['rows'] = rows
+        return _acc_cache['rows']
+
+
+def _acc_hash(pw, salt_hex):
+    return hashlib.pbkdf2_hmac('sha256', pw.encode('utf-8'), bytes.fromhex(salt_hex), PBKDF2_ITER).hex()
+
+
+def _acc_set(chat_id, pw):
+    with accounts_lock:
+        rows = dict(_acc_load())
+        salt = secrets.token_hex(16)
+        now = str(int(time.time()))
+        old = rows.get(chat_id)
+        rows[chat_id] = {'salt': salt, 'hash': _acc_hash(pw, salt), 'created': old['created'] if old else now, 'updated': now}
+        text = ''.join(k + '|' + v['salt'] + '|' + v['hash'] + '|' + v['created'] + '|' + v['updated'] + '\n' for k, v in rows.items())
+        _write_atomic(F_ACCOUNTS, text)
+        _acc_cache['sig'] = None
+
+
+def _acc_verify(chat_id, pw):
+    row = _acc_load().get(chat_id)
+    if not row or not _PW_RE.match(str(pw or '')):
+        # tetap hitung hash supaya waktu respons tidak membocorkan keberadaan akun
+        _acc_hash('Dummy0000', '00' * 16)
+        return False
+    return hmac.compare_digest(row['hash'], _acc_hash(pw, row['salt']))
+
+
+def _pw_ok_valid(chat_id, dev):
+    return _pw_ok.get(chat_id + ':' + dev, 0) > time.time()
+
+
+def _notify_intruder(chat_id, ip, ua, count):
+    try:
+        now = time.time()
+        if now - _pw_alert_cool.get(chat_id, 0) < 600:
+            return
+        _pw_alert_cool[chat_id] = now
+        geo = _geo_lookup(ip)
+        text = ("⚠️ <b>PERINGATAN KEAMANAN</b>\n\n"
+                "Ada <b>" + str(count) + "x percobaan login GAGAL</b> (password salah) ke akunmu di APK Pakel Store.\n\n"
+                "📱 Perangkat: <b>" + _esc(_short_ua(ua)) + "</b>\n"
+                "🌐 IP: <code>" + _esc(ip) + "</code>\n"
+                "📍 Lokasi (perkiraan): " + _esc(geo) + "\n"
+                "🕐 " + _esc(_wib_now()) + "\n\n"
+                "Kalau itu bukan kamu: ganti password lewat <b>Lupa Password</b> di APK, atau ketik /logoutapk. "
+                "Jangan pernah membagikan kode verifikasi ke siapa pun.")
+        send_message_to_telegram(chat_id, text)
+    except Exception as e:
+        print('[API] notif intruder gagal: ' + str(e))
+
+
+def _lock_msg(secs):
+    return 'Terlalu banyak percobaan. Coba lagi dalam ' + str(max(1, int(secs // 60) + (1 if secs % 60 else 0))) + ' menit.'
+
+
+@app.route('/api/auth/lookup', methods=['GET'])
+def api_auth_lookup():
+    try:
+        if not _rate_ok('auth_lookup', 60, 60):
+            return _auth_fail('RATE_LIMIT', 'Terlalu banyak permintaan. Coba sebentar lagi.', 429)
+        q = request.args.get('q', '').strip()
+        chat_id, row = None, None
+        if re.fullmatch(r'\d{8,15}', q):
+            chat_id = q
+            row = user_map_get(q)
+            if not row:
+                chat = _tg_get_chat(q)
+                if chat:
+                    user_map_update(q, chat.get('username'), _tg_name(chat), force=True)
+                    row = user_map_get(q)
+        elif re.fullmatch(r'@?[A-Za-z][A-Za-z0-9_]{4,31}', q):
+            chat_id, row = user_map_find_username(q)
+        else:
+            return _auth_fail('BAD_ID', 'Masukkan ID Telegram (angka) atau @username.', 400)
+        if not row:
+            return jsonify({"status": "OK", "found": False, "chat_id": chat_id or '', "registered": False, "has_account": False})
+        return jsonify({"status": "OK", "found": True, "chat_id": chat_id, "nama": row['nama'] or 'User',
+                        "username": row['username'], "registered": _user_registered(chat_id),
+                        "has_account": chat_id in _acc_load()})
+    except Exception as e:
+        print('[API] lookup error: ' + str(e))
+        return _auth_fail('SERVER', 'Terjadi kesalahan server, coba lagi.', 500)
+
+
+@app.route('/api/auth/check-password', methods=['POST'])
+def api_auth_check_password():
+    try:
+        data = _get_json()
+        chat_id = str(data.get('chat_id', '')).strip()
+        dev = str(data.get('device_id', '')).strip()
+        pw = str(data.get('password', ''))
+        if not re.fullmatch(r'\d{8,15}', chat_id) or not re.fullmatch(r'[A-Za-z0-9_\-]{16,64}', dev):
+            return _auth_fail('BAD_ID', 'Data tidak valid.', 400)
+        if not _rate_ok('pw_ip', 40, 600):
+            return _auth_fail('RATE_LIMIT', 'Terlalu banyak percobaan dari jaringan ini. Coba lagi nanti.', 429)
+        ip = _client_ip()
+        ua = request.headers.get('User-Agent', '')[:200]
+        now = time.time()
+        fk = chat_id + '|' + ip
+        if _lock_until.get('pw:' + fk, 0) > now:
+            return _auth_fail('LOCKED', _lock_msg(_lock_until['pw:' + fk] - now), 429, retry_after=int(_lock_until['pw:' + fk] - now))
+        ch = [t for t in _pw_fail_chat.get(chat_id, []) if now - t < 3600]
+        _pw_fail_chat[chat_id] = ch
+        if len(ch) >= 20:
+            return _auth_fail('LOCKED', 'Akun ini terlalu sering salah password. Coba lagi dalam 1 jam atau pakai Lupa Password.', 429, retry_after=3600)
+        if is_user_banned(chat_id):
+            return _auth_fail('BANNED', 'Akun kamu diblokir. Hubungi admin.', 403)
+        if chat_id not in _acc_load():
+            return _auth_fail('NO_ACCOUNT', 'Akun belum dibuat. Silakan tekan Buat Akun.', 400)
+        if _acc_verify(chat_id, pw):
+            _pw_fail.pop(fk, None)
+            _pw_ok[chat_id + ':' + dev] = now + 600
+            return jsonify({"status": "OK", "message": "Password benar."})
+        arr = [t for t in _pw_fail.get(fk, []) if now - t < 300]
+        arr.append(now)
+        _pw_fail[fk] = arr
+        ch.append(now)
+        if len(arr) >= 3:
+            threading.Thread(target=_notify_intruder, args=(chat_id, ip, ua, len(arr)), daemon=True).start()
+        if len(arr) >= 5:
+            _lock_until['pw:' + fk] = now + 300
+            _pw_fail.pop(fk, None)
+            return _auth_fail('LOCKED', 'Terlalu banyak password salah. Dikunci 5 menit.', 429, retry_after=300)
+        return _auth_fail('PASSWORD_WRONG', 'Password salah, silahkan coba lagi.', 400, remaining=5 - len(arr))
+    except Exception as e:
+        print('[API] check-password error: ' + str(e))
+        return _auth_fail('SERVER', 'Terjadi kesalahan server, coba lagi.', 500)
+
+
 @app.route('/api/auth/send-code', methods=['POST'])
 def api_auth_send_code():
     try:
@@ -464,28 +647,43 @@ def api_auth_send_code():
         chat_id = str(data.get('chat_id', '')).strip()
         dev = str(data.get('device_id', '')).strip()
         purpose = str(data.get('purpose', 'login')).strip().lower()
-        if purpose not in ('login', 'logout'):
+        if purpose not in _PURPOSE_TXT:
             return _auth_fail('BAD_PURPOSE', 'Tujuan kode tidak valid.', 400)
         key = chat_id + ':' + purpose
         if not re.fullmatch(r'\d{8,15}', chat_id):
             return _auth_fail('BAD_ID', 'ID Telegram tidak valid.', 400)
         if not re.fullmatch(r'[A-Za-z0-9_\-]{16,64}', dev):
             return _auth_fail('BAD_DEVICE', 'Perangkat tidak dikenali, muat ulang aplikasi.', 400)
-        if not _rate_ok('otp_send_ip', 10, 3600):
+        if not _rate_ok('otp_send_ip', 12, 3600):
             return _auth_fail('RATE_LIMIT', 'Terlalu banyak permintaan dari jaringan ini. Coba lagi nanti.', 429)
         if is_user_banned(chat_id):
             return _auth_fail('BANNED', 'Akun kamu diblokir. Hubungi admin.', 403)
         if not _user_registered(chat_id):
             return _auth_fail('NOT_REGISTERED', 'ID belum terdaftar. Buka @Pakel_Mlbb_Store_bot lalu tekan /start dulu.', 403)
+        now = time.time()
+        lk = _lock_until.get(key, 0)
+        if lk > now:
+            return _auth_fail('LOCKED', _lock_msg(lk - now), 429, retry_after=int(lk - now))
         ip = _client_ip()
         ua = request.headers.get('User-Agent', '')[:200]
+        has_acc = chat_id in _acc_load()
         act = _active_session(chat_id)
-        if purpose == 'login' and act and not hmac.compare_digest(act['dev'], dev):
-            _notify_device_blocked(chat_id, ip, ua)
-            return _auth_fail('DEVICE_LOCKED', _LOCK_MSG, 409, device=act['ua'])
+        if purpose == 'register' and has_acc:
+            return _auth_fail('ACCOUNT_EXISTS', 'Akun ini sudah dibuat. Silakan login atau pakai Lupa Password.', 409)
+        if purpose in ('login', 'reset', 'reset_confirm') and not has_acc:
+            return _auth_fail('NO_ACCOUNT', 'Akun belum dibuat. Silakan tekan Buat Akun.', 400)
+        if purpose == 'login':
+            if not _pw_ok_valid(chat_id, dev):
+                return _auth_fail('PASSWORD_REQUIRED', 'Masukkan password yang benar dulu.', 400)
+            if act and not hmac.compare_digest(act['dev'], dev):
+                _notify_device_blocked(chat_id, ip, ua)
+                return _auth_fail('DEVICE_LOCKED', _LOCK_MSG, 409, device=act['ua'])
         if purpose == 'logout' and not act:
             return _auth_fail('NO_ACTIVE_DEVICE', 'Tidak ada perangkat lain yang sedang login. Kamu bisa langsung login.', 400)
-        now = time.time()
+        if purpose == 'reset_confirm':
+            rt = _reset_tok.get(chat_id)
+            if not rt or rt['exp'] < now or not hmac.compare_digest(rt['dev'], dev):
+                return _auth_fail('RESET_REQUIRED', 'Sesi reset habis. Ulangi dari awal (Lupa Password).', 400)
         with _otp_lock:
             rec = _otp.get(key)
             if rec and now - rec['sent'] < OTP_RESEND:
@@ -494,7 +692,8 @@ def api_auth_send_code():
                                   retry_after=wait, expires_in=max(0, int(rec['exp'] - now)))
             sends = [t for t in _otp_sends.get(chat_id, []) if now - t < 3600]
             if len(sends) >= OTP_MAX_SEND_PER_HOUR:
-                return _auth_fail('RATE_LIMIT', 'Terlalu sering meminta kode. Coba lagi dalam 1 jam.', 429)
+                _lock_until[key] = now + 300
+                return _auth_fail('LOCKED', 'Terlalu sering meminta kode. Dikunci 5 menit.', 429, retry_after=300)
             code, h = _gen_code(chat_id, key)
             old = _otp.get(key)
             _otp[key] = {'h': h, 'exp': now + OTP_TTL, 'sent': now, 'tries': 0, 'dev': dev}
@@ -504,17 +703,11 @@ def api_auth_send_code():
                 for k in [k for k, v in _otp.items() if v['exp'] < now]:
                     _otp.pop(k, None)
         geo = _geo_lookup(ip)
-        exp_txt = _wib_fmt(now + OTP_TTL)
-        if purpose == 'logout':
-            judul = "🚨 <b>KODE LOGOUT PERANGKAT LAIN</b>"
-            tujuan = "Kode ini dipakai untuk <b>mengeluarkan perangkat lain</b> dari akunmu di APK Pakel Store."
-        else:
-            judul = "🔐 <b>KODE LOGIN PAKEL STORE</b>"
-            tujuan = "Kode ini dipakai untuk <b>masuk (login)</b> ke APK Pakel Store."
-        text = (judul + "\n\n" + tujuan + "\n\n"
+        judul, tujuan = _PURPOSE_TXT[purpose]
+        text = (judul + "\n\nKode ini dipakai untuk " + tujuan + ".\n\n"
                 "Kode verifikasi kamu:\n<code>" + code + "</code>\n\n"
-                "⏳ Berlaku <b>5 menit</b> (sampai <b>" + _esc(exp_txt) + "</b>) dan hanya bisa dipakai <b>1 kali</b>.\n\n"
-                "📲 Permintaan login dari APK:\n"
+                "⏳ Berlaku <b>5 menit</b> (sampai <b>" + _esc(_wib_fmt(now + OTP_TTL)) + "</b>) dan hanya bisa dipakai <b>1 kali</b>.\n\n"
+                "📲 Permintaan dari APK:\n"
                 "📱 Perangkat: " + _esc(_short_ua(ua)) + "\n"
                 "🌐 IP: <code>" + _esc(ip) + "</code>\n"
                 "📍 Lokasi (perkiraan): " + _esc(geo) + "\n"
@@ -532,10 +725,13 @@ def api_auth_send_code():
                         _otp_sends[chat_id].pop()
             return _auth_fail('SEND_FAILED', 'Gagal mengirim kode ke Telegram. Pastikan kamu sudah /start bot dan tidak memblokirnya.', 502)
         chat = _tg_get_chat(chat_id)
+        if chat:
+            user_map_update(chat_id, chat.get('username'), _tg_name(chat))
         return jsonify({"status": "OK", "message": "Kode dikirim ke Telegram kamu.", "expires_in": OTP_TTL,
-                        "cooldown": OTP_RESEND, "nama": _tg_name(chat)})
+                        "cooldown": OTP_RESEND, "nama": _tg_name(chat), "expires_text": _wib_fmt(now + OTP_TTL)})
     except Exception as e:
         print('[API] send-code error: ' + str(e))
+        _notify_admin_error('send-code', e)
         return _auth_fail('SERVER', 'Terjadi kesalahan server, coba lagi.', 500)
 
 
@@ -547,19 +743,35 @@ def api_auth_verify():
         dev = str(data.get('device_id', '')).strip()
         code = str(data.get('code', '')).strip()
         purpose = str(data.get('purpose', 'login')).strip().lower()
-        if purpose not in ('login', 'logout'):
+        if purpose not in _PURPOSE_TXT:
             return _auth_fail('BAD_PURPOSE', 'Tujuan kode tidak valid.', 400)
         key = chat_id + ':' + purpose
         if not re.fullmatch(r'\d{8,15}', chat_id) or not re.fullmatch(r'[A-Za-z0-9_\-]{16,64}', dev):
             return _auth_fail('BAD_ID', 'Data login tidak valid.', 400)
         if not re.fullmatch(r'\d{6}', code):
             return _auth_fail('BAD_CODE', 'Kode harus 6 digit angka.', 400)
-        if not _rate_ok('otp_verify_ip', 20, 600):
+        if not _rate_ok('otp_verify_ip', 25, 600):
             return _auth_fail('RATE_LIMIT', 'Terlalu banyak percobaan. Coba lagi beberapa menit lagi.', 429)
         now = time.time()
+        pw_new = str(data.get('password', '')) if purpose == 'register' else str(data.get('new_password', ''))
+        rtok = str(data.get('reset_token', ''))
+        # validasi syarat tujuan SEBELUM kode dikonsumsi
+        if purpose == 'register' and pw_level(pw_new) == 0:
+            return _auth_fail('BAD_PASSWORD', 'Password minimal 8 karakter, wajib ada huruf besar dan angka.', 400)
+        if purpose == 'reset_confirm':
+            rt = _reset_tok.get(chat_id)
+            if not rt or rt['exp'] < now or not hmac.compare_digest(rt['dev'], dev) or not hmac.compare_digest(rt['tok'], rtok):
+                return _auth_fail('RESET_REQUIRED', 'Sesi reset habis. Ulangi dari awal (Lupa Password).', 400)
+            if pw_level(pw_new) == 0:
+                return _auth_fail('BAD_PASSWORD', 'Password minimal 8 karakter, wajib ada huruf besar dan angka.', 400)
+        if purpose == 'login' and not _pw_ok_valid(chat_id, dev):
+            return _auth_fail('PASSWORD_REQUIRED', 'Masukkan password yang benar dulu.', 400)
+        lk = _lock_until.get(key, 0)
+        if lk > now:
+            return _auth_fail('LOCKED', _lock_msg(lk - now), 429, retry_after=int(lk - now))
         with _otp_lock:
             tries = [t for t in _otp_verify.get(chat_id, []) if now - t < 3600]
-            if len(tries) >= 15:
+            if len(tries) >= 25:
                 return _auth_fail('RATE_LIMIT', 'Terlalu banyak percobaan untuk akun ini. Coba lagi 1 jam lagi.', 429)
             tries.append(now)
             _otp_verify[chat_id] = tries
@@ -575,18 +787,44 @@ def api_auth_verify():
                 rec['tries'] += 1
                 if rec['tries'] >= OTP_MAX_TRIES:
                     _otp.pop(key, None)
-                    return _auth_fail('CODE_EXPIRED', 'Terlalu banyak kode salah. Silakan kirim ulang kode.', 400)
+                    _lock_until[key] = now + 300
+                    return _auth_fail('LOCKED', 'Terlalu banyak kode salah. Permintaan kode dikunci 5 menit.', 429, retry_after=300)
                 return _auth_fail('CODE_WRONG', 'Mohon maaf kode salah, silahkan coba lagi.', 400,
                                   remaining=OTP_MAX_TRIES - rec['tries'])
             _otp.pop(key, None)   # sekali pakai: langsung hangus
+        ip = _client_ip()
+        ua = request.headers.get('User-Agent', '')[:200]
         if purpose == 'logout':
             removed = _kick_sessions(chat_id)
             threading.Thread(target=send_message_to_telegram, args=(chat_id, "🚪 <b>PERANGKAT LAIN DIKELUARKAN</b>\n\nSemua perangkat yang login ke akunmu di APK sudah dikeluarkan (" + str(removed) + " sesi). Sekarang kamu bisa login di perangkat baru.\n🕐 " + _esc(_wib_now())), daemon=True).start()
+            audit('LOGOUT_REMOTE', chat_id, ip)
             return jsonify({"status": "OK", "message": "Perangkat lain berhasil dikeluarkan.", "removed": removed})
+        if purpose == 'register':
+            if chat_id in _acc_load():
+                return _auth_fail('ACCOUNT_EXISTS', 'Akun ini sudah dibuat.', 409)
+            _acc_set(chat_id, pw_new)
+            audit('REGISTER', chat_id, ip)
+            chat = _tg_get_chat(chat_id)
+            if chat:
+                user_map_update(chat_id, chat.get('username'), _tg_name(chat), force=True)
+            threading.Thread(target=send_message_to_telegram, args=(chat_id, "🆕 <b>AKUN PAKEL STORE BERHASIL DIBUAT</b>\n\nSekarang kamu bisa login di APK dengan ID + password + kode verifikasi.\n🕐 " + _esc(_wib_now())), daemon=True).start()
+            return jsonify({"status": "OK", "message": "Akun berhasil dibuat.", "created": True})
+        if purpose == 'reset':
+            tok = secrets.token_urlsafe(24)
+            _reset_tok[chat_id] = {'tok': tok, 'dev': dev, 'exp': now + 600}
+            return jsonify({"status": "OK", "message": "Kode benar.", "reset_token": tok, "valid_for": 600})
+        if purpose == 'reset_confirm':
+            _acc_set(chat_id, pw_new)
+            audit('PASSWORD_RESET', chat_id, ip)
+            _reset_tok.pop(chat_id, None)
+            _pw_ok.pop(chat_id + ':' + dev, None)
+            removed = _kick_sessions(chat_id)
+            threading.Thread(target=send_message_to_telegram, args=(chat_id, "🔑 <b>PASSWORD BERHASIL DIUBAH</b>\n\nPassword akunmu di APK sudah diganti dan semua perangkat dikeluarkan (" + str(removed) + " sesi).\n🌐 IP: <code>" + _esc(ip) + "</code>\n🕐 " + _esc(_wib_now()) + "\n\nBukan kamu? Segera hubungi admin."), daemon=True).start()
+            return jsonify({"status": "OK", "message": "Password berhasil diubah.", "kicked": removed})
+        # ---- login ----
+        _pw_ok.pop(chat_id + ':' + dev, None)
         if is_user_banned(chat_id):
             return _auth_fail('BANNED', 'Akun kamu diblokir. Hubungi admin.', 403)
-        ip = _client_ip()
-        ua = request.headers.get('User-Agent', '')[:200]
         with sessions_lock:
             rows = _sess_load()
             t_now = int(now)
@@ -594,25 +832,27 @@ def api_auth_verify():
             for r in rows:
                 if r['chat'] == chat_id and t_now - r['last'] < SESSION_TTL:
                     act = r
-            if act and not hmac.compare_digest(act['dev'], dev):
-                _auth_locked = True
-            else:
-                _auth_locked = False
-            if not _auth_locked:
+            locked = bool(act and not hmac.compare_digest(act['dev'], dev))
+            if not locked:
                 token = secrets.token_urlsafe(32)
                 geo = _geo_cache.get(ip, (0, 'Tidak diketahui'))[1]
                 keep = [r for r in rows if r['chat'] != chat_id and t_now - r['last'] < SESSION_TTL]
                 keep.append({'chat': chat_id, 'th': _tok_hash(token), 'dev': dev, 'created': t_now, 'last': t_now,
                              'ip': _clean_field(ip, 45), 'country': _clean_field(geo, 60), 'ua': _clean_field(_short_ua(ua), 60)})
                 _sess_save(keep)
-        if _auth_locked:
+        if locked:
             _notify_device_blocked(chat_id, ip, ua)
-            return _auth_fail('DEVICE_LOCKED', _LOCK_MSG, 409)
+            return _auth_fail('DEVICE_LOCKED', _LOCK_MSG, 409, device=act['ua'])
+        audit('LOGIN', chat_id, ip + ' ' + _short_ua(ua))
         threading.Thread(target=_notify_login_ok, args=(chat_id, ip, ua), daemon=True).start()
         chat = _tg_get_chat(chat_id)
-        return jsonify({"status": "OK", "token": token, "chat_id": chat_id, "nama": _tg_name(chat)})
+        nama = _tg_name(chat)
+        if chat:
+            user_map_update(chat_id, chat.get('username'), nama, force=True)
+        return jsonify({"status": "OK", "token": token, "chat_id": chat_id, "nama": nama})
     except Exception as e:
         print('[API] verify error: ' + str(e))
+        _notify_admin_error('verify', e)
         return _auth_fail('SERVER', 'Terjadi kesalahan server, coba lagi.', 500)
 
 
@@ -781,6 +1021,7 @@ def _handle_http_exc(e):
 @app.errorhandler(Exception)
 def _handle_any_exc(e):
     print(f"[API] UNHANDLED {request.method} {request.path}: {e}")
+    _notify_admin_error("500 " + request.path, e)
     import traceback
     traceback.print_exc()
     return jsonify({"status": "ERROR", "message": "Terjadi kesalahan server, coba lagi"}), 500
@@ -914,7 +1155,7 @@ def read_vouchers():
 def get_user_tier(chat_id):
     total = count_user_success_orders(chat_id)
     if total >= 30:
-        return "💎 Platinum", 2.0, 15
+        return "👑 Mythic VIP", 2.0, 15
     elif total >= 15:
         return "🥇 Gold", 1.5, 10
     elif total >= 5:
@@ -1242,10 +1483,10 @@ def can_spin_now(chat_id):
     last = get_last_spin_time(chat_id)
     return (time.time() - last) >= (LUCKY_DRAW_COOLDOWN_JAM * 3600)
 
-def save_spin(chat_id):
+def save_spin(chat_id, device='-'):
     try:
         with open(F_SPINLOG, "a", encoding="utf-8") as f:
-            f.write(f"{chat_id}|{int(time.time())}\n")
+            f.write(f"{chat_id}|{int(time.time())}|{device}\n")
     except Exception as e:
         print(f"[API] save_spin error: {e}")
 
@@ -1636,6 +1877,7 @@ def get_paket():
             "flashsale": flashsale_diskon > 0,
             "flashsale_diskon": flashsale_diskon
         })
+    _enrich_paket_list(paket_list)
     return jsonify({"status": "OK", "paket": paket_list,
                     "flashsale_diskon": flashsale_diskon,
                     "flashsale_sisa": flashsale_sisa})
@@ -1650,6 +1892,9 @@ def create_order():
         payment_method = str(data.get('payment_method') or 'TRANSFER').strip().upper()
         if payment_method not in VALID_PAYMENT_METHODS:
             payment_method = 'TRANSFER'
+        _blocked = _pay_blocked(payment_method)
+        if _blocked:
+            return jsonify({"status": "ERROR", "code": "PAY_DOWN", "message": pay_down_msg(_blocked)}), 503
 
         if not chat_id or not chat_id.isdigit():
             return jsonify({"status": "ERROR", "message": "Chat ID tidak valid"}), 400
@@ -1664,6 +1909,9 @@ def create_order():
             return jsonify({"status": "ERROR", "message": "Akun kamu diblokir. Hubungi admin."}), 403
         if not _user_registered(chat_id):
             return jsonify({"status": "ERROR", "message": "Start bot @Pakel_Mlbb_Store_bot dulu sebelum order."}), 403
+        _su = suspended_until(chat_id)
+        if _su:
+            return jsonify({"status": "ERROR", "message": "Akun disuspend sampai " + _wib_fmt(_su) + " karena pelanggaran."}), 403
 
         all_paket = get_all_paket_combined_api()
         if not isinstance(paket_kode, str) or paket_kode not in all_paket:
@@ -1800,9 +2048,15 @@ def create_order():
                 diskon_detail.append("Voucher -Rp" + _rp(voucher_rupiah))
 
             harga_final = max(0, harga_final)
+            kode_unik = 0
+            if harga_final > 0:
+                kode_unik = _pick_unique_code()
+                harga_final += kode_unik
+                diskon_detail.append("KodeUnik +Rp" + str(kode_unik))
             print("[API] Order " + str(chat_id) + " - diskon: " + (", ".join(diskon_detail) if diskon_detail else "NONE"))
 
             resi = _generate_resi()
+            audit('ORDER', chat_id, resi + ' ' + paket_kode + ' ' + payment_method)
             now = datetime.now(WIB)
             tanggal = now.strftime('%d-%m-%Y')
             hari_map = {'Mon':'Senin','Tue':'Selasa','Wed':'Rabu','Thu':'Kamis','Fri':'Jumat','Sat':'Sabtu','Sun':'Minggu'}
@@ -1831,6 +2085,7 @@ def create_order():
                 "resi": resi, "harga_final": harga_final,
                 "harga_final_str": "Rp " + _rp(harga_final), "paket": nama,
                 "voucher_diskon": voucher_rupiah,
+                "kode_unik": kode_unik,
                 "waktu": hari + ", " + tanggal + " " + jam,
                 "payment_method": payment_method
             })
@@ -1884,6 +2139,15 @@ def upload_bukti():
         filepath = os.path.join(F_PROOFS, filename)
         foto.save(filepath)
         print(f"[API] 📸 Bukti saved: {filepath}")
+        try:
+            with open(filepath, 'rb') as _pf:
+                _ph = hashlib.sha256(_pf.read()).hexdigest()
+            if _proof_dup(_ph, resi, chat_id):
+                os.remove(filepath)
+                _lvl = strike_user(chat_id, 'bukti transfer duplikat')
+                return jsonify({"status": "ERROR", "code": "PROOF_DUP", "message": "Foto bukti ini sudah pernah dipakai pada pesanan lain. Peringatan ke-" + str(_lvl) + "."}), 400
+        except OSError as _e:
+            print('[API] hash bukti gagal: ' + str(_e))
 
         caption = (
             f"🚨 <b>BUKTI TRANSFER MASUK (VIA APK)!</b>\n\n"
@@ -1907,6 +2171,10 @@ def upload_bukti():
             return jsonify({"status": "ERROR", "message": "Gagal meneruskan bukti ke admin. Coba lagi sebentar lagi."}), 502
 
         _recent_uploads[resi] = now_t
+        try:
+            _chat_order_card(chat_id, resi)
+        except Exception as e:
+            print('[API] kartu order chat gagal: ' + str(e))
         return jsonify({
             "status": "OK",
             "message": "Bukti berhasil dikirim! Menunggu ACC admin.",
@@ -2086,6 +2354,9 @@ def api_referral_register():
             return jsonify({"status": "ERROR", "message": "Data tidak lengkap"}), 400
         if referred_id != g.session['chat']:
             return jsonify({"status": "ERROR", "message": "Referral hanya untuk akunmu sendiri"}), 403
+        if not _device_claim('referral', g.session['dev'], referred_id, lifetime=True):
+            audit('TUYUL?', referred_id, 'referral dari perangkat yang sudah dipakai')
+            return jsonify({"status": "ERROR", "message": "Perangkat ini sudah pernah dipakai untuk referral."}), 403
         ok = register_referral(referrer_id, referred_id)
         if ok:
             return jsonify({"status": "OK", "message": "Referral berhasil didaftarkan"})
@@ -2107,7 +2378,7 @@ def api_lucky_draw():
         sisa_detik = max(0, (LUCKY_DRAW_COOLDOWN_JAM * 3600) - (time.time() - last))
     return jsonify({
         "status": "OK",
-        "data": {"can_spin": can, "last_spin": last, "sisa_detik": int(sisa_detik)}
+        "data": {"can_spin": can, "last_spin": last, "sisa_detik": int(sisa_detik), "last_spin_wib": (list(wib_long(last)) if last else None)}
     })
 
 @app.route('/api/lucky-draw/spin', methods=['POST'])
@@ -2121,12 +2392,16 @@ def api_lucky_draw_spin():
         # FIX: cek-cooldown & simpan-spin harus atomik; kalau tidak, request paralel bisa spin berkali-kali
         if not _user_registered(chat_id):
             return jsonify({"status": "ERROR", "message": "Start bot dulu sebelum spin."}), 403
+        if not _device_claim('spin', g.session['dev'], chat_id):
+            audit('TUYUL?', chat_id, 'spin dari perangkat yang dipakai akun lain')
+            return jsonify({"status": "ERROR", "message": "Perangkat ini sudah dipakai akun lain untuk klaim hari ini."}), 403
         with spin_lock:
             if not can_spin_now(chat_id):
-                return jsonify({"status": "ERROR", "message": "Kamu sudah spin hari ini!"}), 400
+                _ok, _txt = draw_status_text(chat_id)
+                return jsonify({"status": "ERROR", "code": "SPIN_COOLDOWN", "message": _txt, "sisa_detik": int(max(0, LUCKY_DRAW_COOLDOWN_JAM * 3600 - (time.time() - get_last_spin_time(chat_id))))}), 400
             hadiah = roll_lucky_draw()
             label, tipe, nilai, _ = hadiah
-            save_spin(chat_id)
+            save_spin(chat_id, g.session['dev'])
         result = {"status": "OK", "hadiah": label, "tipe": tipe, "nilai": nilai}
         if tipe == "poin":
             new_total = add_user_points(chat_id, nilai, "Hadiah Lucky Draw")
@@ -2363,101 +2638,41 @@ def api_inbox():
 
 @app.route('/api/testimoni', methods=['GET'])
 def api_testimoni():
-    """Merge REAL (ACC) + GRUP (dari bot) + FAKE."""
+    """1 otak dengan grup Telegram: testimoni.txt (transaksi REAL di-ACC) + testimoni_grup.txt (postingan bot
+    ke grup, termasuk yang otomatis). Tidak ada data acak buatan API lagi -> APK 100% kembar dengan grup."""
     try:
-        limit = int(request.args.get('limit', 12))
-        if limit < 1: limit = 1
-        if limit > 30: limit = 30
-
-        # 1. Real dari order ACC
-        real_list = []
-        if os.path.exists(F_TESTIMONI):
-            try:
-                with open(F_TESTIMONI, "r", encoding="utf-8") as f:
-                    lines = [ln.strip() for ln in f if ln.strip()]
-                for ln in lines[-limit:]:
-                    parts = ln.split('|')
-                    if len(parts) >= 6:
-                        try: ts = int(parts[4])
-                        except: ts = 0
-                        real_list.append({
-                            "chat_id_masked": parts[1], "paket": parts[2],
-                            "harga": parts[3], "timestamp": ts, "metode": parts[5],
-                            "real": True, "source": "acc"
-                        })
-            except Exception: pass
-
-        # 2. Dari grup 368 (bot auto-post)
-        grup_list = []
-        if os.path.exists(F_TESTIMONI_GRUP):
-            try:
-                with open(F_TESTIMONI_GRUP, "r", encoding="utf-8") as f:
-                    lines = [ln.strip() for ln in f if ln.strip()]
-                for ln in lines[-limit:]:
-                    parts = ln.split('|')
-                    if len(parts) >= 4:
-                        try: ts = int(parts[0])
-                        except: ts = 0
-                        grup_list.append({
-                            "chat_id_masked": parts[1], "paket": parts[2],
-                            "harga": parts[3], "timestamp": ts,
-                            "metode": "TRANSFER", "real": True, "source": "grup"
-                        })
-            except Exception: pass
-
-        # 3. Fake generated
-        FAKE_NAMES = [
-            "@R_Zky***","@Jamal_ID***","@Doni_Official***","@Bagas_Kusuma***","@Farel_X***","@Yoga_Prat***",
-            "@Dicky_Gez***","@Surya_Darma***","@Alex_Walker***","@Dani_Prat***","@Hendra_99***","@Rian_Xyz***",
-            "@Aldi_Saputra***","@Bintang_ID***","@Candra_Pras***","@Kevin_Wijaya***","@Lukman_Hkm***","@MaulanaID***",
-            "@Naufal_Xyz***","@Pratama99***","@Rafli_Sultan***","@Satria_Game***","@Tegar_Ganz***","@Vian_ID***",
-            "@Wahyu_Prat***","@Yuda_Dev***","@Zaki_Mlf***","@Amirul_My***","@Haikal_Isk***","@Farhan_Zul***",
-            "@Aiman_Badri***","@Aqil_Danial***","@Syahmi_Zain***","@Luqman_Hakim***","@Zulhelmi_My***","@Liam_Smith***",
-            "@Noah_Miller***","@Oliver_Davis***","@Sultan_Mlbb***","@Anjay_Mabar***","@Gacor_Game***","@TopGlobal_1***",
-            "@Zul_Ganz***","@Rizky_Store***","@Ibnu_Hkm***","@Pandu_ID***","@Fikri_Xp***","@Aditya_Prat***"
-        ]
-        # Auto-detect paket dari master + custom
         try:
-            FAKE_PAKET = _get_all_paket_for_fake_api()
-        except Exception:
-            FAKE_PAKET = [("Sultan One Hit 100% (30 Hari)", "Rp 150.000", "55 Poin")]
-        import random as _rnd
-        now_ts = int(time.time())
-        fake_list = []
-        _rnd.shuffle(FAKE_NAMES)
-        fake_count = min(8, len(FAKE_NAMES)) if FAKE_TESTIMONI else 0
-        for i in range(fake_count):
-            nm = FAKE_NAMES[i]
-            pkt = _rnd.choice(FAKE_PAKET)
-            menit_lalu = _rnd.randint(2, 58)
-            is_poin = _rnd.random() < 0.3
-            harga = pkt[2] if is_poin else pkt[1]
-            fake_list.append({
-                "chat_id_masked": nm, "paket": pkt[0], "harga": harga,
-                "timestamp": now_ts - (menit_lalu * 60),
-                "metode": "POIN" if is_poin else "TRANSFER",
-                "real": False, "source": "fake"
-            })
-
-        # 4. Merge + dedupe nama
-        merged = []
-        used = set()
-        for item in (real_list + grup_list + fake_list):
-            nm = item.get("chat_id_masked", "")
-            if nm and nm in used:
+            limit = int(request.args.get('limit', 20))
+        except ValueError:
+            limit = 20
+        limit = max(1, min(limit, 300))
+        items, seen = [], set()
+        for ln in _read_lines_safe(F_TESTIMONI):
+            p = ln.split('|')
+            if len(p) >= 6 and p[4].isdigit():
+                items.append({"chat_id_masked": p[1], "paket": p[2], "harga": p[3], "timestamp": int(p[4]), "metode": p[5], "real": True, "source": "acc"})
+        for ln in _read_lines_safe(os.path.join(DATA_DIR, 'testimoni_grup.txt')):
+            p = ln.split('|')
+            if len(p) >= 4 and p[0].isdigit():
+                items.append({"chat_id_masked": p[1], "paket": p[2], "harga": p[3], "timestamp": int(p[0]), "metode": "POIN" if 'Poin' in p[3] else "TRANSFER", "real": True, "source": "grup"})
+        items.sort(key=lambda x: -x['timestamp'])
+        out = []
+        for it in items:
+            key = (it['chat_id_masked'], it['paket'], it['timestamp'])
+            if key in seen:
                 continue
-            if nm: used.add(nm)
-            merged.append(item)
-        _rnd.shuffle(merged)
-        merged = merged[:limit]
-
-        return jsonify({
-            "status": "OK", "testimoni": merged, "count": len(merged),
-            "real_count": len(real_list), "grup_count": len(grup_list), "fake_count": len(fake_list)
-        })
+            seen.add(key)
+            it['hari_tanggal'], it['jam_wib'] = wib_long(it['timestamp'])
+            it['id'] = hashlib.sha1(('%s|%s|%s' % key).encode()).hexdigest()[:10]
+            out.append(it)
+            if len(out) >= limit:
+                break
+        return jsonify({"status": "OK", "testimoni": out, "count": len(out), "real_count": sum(1 for x in out if x['source'] == 'acc'),
+                        "grup_count": sum(1 for x in out if x['source'] == 'grup'), "fake_count": 0})
     except Exception as e:
         print("[API] api_testimoni error: " + str(e))
-        return jsonify({"status": "ERROR", "message": str(e)}), 500
+        return jsonify({"status": "ERROR", "message": "Gagal memuat testimoni"}), 500
+
 
 # =====================================================================================
 #  ENDPOINT BARU v7 — RESTOCK LOG (buat notif restock di APK)
@@ -2729,6 +2944,7 @@ def api_admin_acc_order():
                     add_user_points(target_chat_id, target_point_cost, "Refund: gagal ACC via APK")
                 return jsonify({"status": "ERROR", "message": "Gagal menyimpan status order"}), 500
 
+        audit('ACC', target_chat_id, resi + ' ' + target_paket)
         # ---- Efek samping (di luar lock orders)
         try: _api_set_coupon_status(target_chat_id, "USED")
         except Exception: pass
@@ -2812,6 +3028,7 @@ def api_admin_reject_order():
 
         try: _api_set_coupon_status(target_chat_id, "AVAILABLE")
         except Exception: pass
+        audit('REJECT', target_chat_id, resi)
         try: _api_write_inbox(target_chat_id, "order_reject", "Pesanan ditolak", "Resi: "+str(resi))
         except Exception: pass
 
@@ -2986,6 +3203,8 @@ def api_admin_flashsale_post():
             return jsonify({"status": "ERROR", "message": "Durasi 1-24 jam"}), 400
         expired_ts = int(time.time()) + (durasi * 3600)
         _write_atomic(F_FLASHSALE, f"{diskon}|{expired_ts}")
+        _flash_announce('start', diskon, durasi)
+        _flash_was[0] = True
         return jsonify({"status": "OK", "diskon": diskon, "durasi": durasi, "sisa": durasi * 3600})
     except Exception as e:
         return jsonify({"status": "ERROR", "message": str(e)}), 500
@@ -3001,6 +3220,9 @@ def api_admin_flashsale_stop():
                 os.remove(F_FLASHSALE)
         except Exception as _e:
             print("[API] ignored: " + str(_e))
+        if _flash_was[0]:
+            _flash_was[0] = False
+            _flash_announce('stop')
         return jsonify({"status": "OK", "message": "Flashsale dihentikan"})
     except Exception as e:
         return jsonify({"status": "ERROR", "message": str(e)}), 500
@@ -3619,7 +3841,13 @@ def api_admin_create_paket():
         except (ValueError, TypeError):
             return jsonify({"status": "ERROR", "message": "Harga/poin/stok harus angka"}), 400
         deskripsi = str(data.get('deskripsi', '')).strip() or 'Paket custom'
-        kategori = str(data.get('kategori', 'murah')).strip().lower()
+        kategori = str(data.get('kategori', 'auto')).strip().lower()
+        if kategori in ('', 'auto'):
+            kategori = detect_kategori(str(data.get('nama', '')), harga)
+        if data.get('auto_poin') or poin <= 0:
+            poin = suggest_poin(harga)
+        if data.get('auto_stok'):
+            stok = suggest_stok(harga)
 
         import re as _re
         if not _re.match(r'^[a-z0-9_]+$', kode) or len(kode) < 3 or len(kode) > 30:
@@ -3656,35 +3884,10 @@ def api_admin_create_paket():
         except Exception as e:
             print("[API] create-paket stok error: " + str(e))
 
-        # Broadcast ke semua user
-        try:
-            import threading as _th
-            def _bc():
-                try:
-                    with open(F_USERS, "r", encoding="utf-8") as f:
-                        users = [ln.strip() for ln in f if ln.strip() and not ln.startswith('-')]
-                    bc_text = (
-                        "\U0001F195 <b>PAKET BARU!</b> \U0001F195" + chr(10) + chr(10) +
-                        "\U0001F4E6 " + _esc(nama) + chr(10) +
-                        "\U0001F4B0 Rp " + format(harga, ",").replace(",", ".") + chr(10) +
-                        "\U0001FA99 " + str(poin) + " Poin" + chr(10) + chr(10) +
-                        "\u26A1 Buruan checkout sebelum kehabisan!" + chr(10) +
-                        "\U0001F6D2 Bot: @Pakel_Mlbb_Store_bot"
-                    )
-                    for uid in set(users):
-                        try:
-                            send_message_to_telegram(uid, bc_text)
-                            time.sleep(0.05)
-                        except Exception as _e:
-                            print("[API] ignored: " + str(_e))
-                except Exception as _e:
-                    print("[API] ignored: " + str(_e))
-            _th.Thread(target=_bc, daemon=True).start()
-        except Exception as _e:
-            print("[API] ignored: " + str(_e))
+        announce_new_paket(kode, nama, kategori, harga, poin, stok)
 
         print("[API] Custom paket dibuat: " + kode + " (" + nama + ")")
-        return jsonify({"status": "OK", "kode": kode, "nama": nama, "harga": harga, "poin": poin, "stok": stok})
+        return jsonify({"status": "OK", "kode": kode, "nama": nama, "harga": harga, "poin": poin, "stok": stok, "kategori": kategori})
     except Exception as e:
         print("[API] create-paket error: " + str(e))
         import traceback
@@ -3738,6 +3941,2116 @@ def api_admin_blocked_users():
 # ============================================================
 # END BACKEND v8.0
 # ============================================================
+
+
+# =====================================================================================
+#  BLOK A — FIREWALL, CONFIG DINAMIS, USER_MAP, MAINTENANCE, GC & CLEANER, NOTIFIER ERROR
+# =====================================================================================
+import gc
+import hmac as _hmac_mod
+import json as _json_mod
+from shared_locks import (config_lock, usermap_lock, accounts_lock, chat_lock, social_lock,
+                          build_backup_zips, self_heal)
+
+_BOOT_TS = time.time()
+
+# ---------- notifier error ke admin (cooldown 3 menit per jenis) ----------
+_err_notify = {}
+
+
+def _notify_admin_error(kind, detail):
+    try:
+        now = time.time()
+        if now - _err_notify.get(kind, 0) < 180:
+            return
+        _err_notify[kind] = now
+        if len(_err_notify) > 500:
+            _err_notify.clear()
+        txt = "🚨 <b>ERROR " + _esc(kind) + "</b>\n" + _esc(str(detail)[:600]) + "\n🕐 " + _esc(_wib_now())
+        threading.Thread(target=send_message_to_telegram, args=(ADMIN_TELEGRAM_ID, txt), daemon=True).start()
+    except Exception as e:
+        print('[API] notifier error gagal: ' + str(e))
+
+
+# ---------- konfigurasi dinamis (app_config.json) ----------
+F_CONFIG = os.path.join(DATA_DIR, "app_config.json")
+_CFG_DEFAULT = {
+    'dana': '085188371150', 'gopay': '085188371150', 'atas_nama': 'PakelMlbb',
+    'qris_url': 'https://pakelstore.github.io/PakelStore/qris.jpg',
+    'admin_wa': '6285188371150', 'admin_tg': 'PakelMlbbOfficial',
+    'announcement': '', 'announcement_id': 0,
+    'dana_down': False, 'gopay_down': False, 'qris_down': False, 'autopilot_restock': True,
+    'maintenance': False, 'maintenance_msg': 'Toko sedang maintenance. Coba lagi sebentar lagi ya 🙏',
+}
+_cfg_cache = {'sig': None, 'data': dict(_CFG_DEFAULT)}
+
+
+def cfg_get():
+    with config_lock:
+        try:
+            st = os.stat(F_CONFIG)
+            sig = (st.st_mtime_ns, st.st_size)
+        except FileNotFoundError:
+            sig = None
+        if sig != _cfg_cache['sig']:
+            data = dict(_CFG_DEFAULT)
+            if sig is not None:
+                try:
+                    with open(F_CONFIG, 'r', encoding='utf-8') as f:
+                        loaded = _json_mod.load(f)
+                    if isinstance(loaded, dict):
+                        for k in _CFG_DEFAULT:
+                            if k in loaded:
+                                data[k] = loaded[k]
+                except Exception as e:
+                    print('[API] app_config.json rusak, pakai default: ' + str(e))
+            _cfg_cache['sig'] = sig
+            _cfg_cache['data'] = data
+        return dict(_cfg_cache['data'])
+
+
+def cfg_validate(key, value):
+    """Return (ok, nilai_bersih_atau_pesan_error)."""
+    v = str(value).strip()
+    if key in ('dana', 'gopay', 'admin_wa'):
+        if not re.fullmatch(r'\d{8,15}', v):
+            return False, key + ' harus angka 8-15 digit'
+        return True, v
+    if key == 'atas_nama':
+        if not re.fullmatch(r'[A-Za-z0-9 ._\-]{2,40}', v):
+            return False, 'atas_nama 2-40 karakter huruf/angka'
+        return True, v
+    if key == 'qris_url':
+        if not re.fullmatch(r'https://[A-Za-z0-9._\-/%?=&]{6,300}', v):
+            return False, 'qris_url harus link https yang valid'
+        return True, v
+    if key == 'admin_tg':
+        v = v.lstrip('@')
+        if not re.fullmatch(r'[A-Za-z0-9_]{5,32}', v):
+            return False, 'admin_tg tidak valid'
+        return True, v
+    if key in ('announcement', 'maintenance_msg'):
+        v = _clean_field(v, 300)
+        return True, v
+    if key in ('maintenance', 'dana_down', 'gopay_down', 'qris_down', 'autopilot_restock'):
+        if v.lower() in ('1', 'true', 'on', 'ya'):
+            return True, True
+        if v.lower() in ('0', 'false', 'off', 'tidak'):
+            return True, False
+        return False, key + ' harus on/off'
+    return False, 'key tidak dikenal. Pilihan: ' + ', '.join(sorted(_CFG_DEFAULT.keys()))
+
+
+def cfg_set(key, value):
+    ok, val = cfg_validate(key, value)
+    if not ok:
+        return False, val
+    with config_lock:
+        data = cfg_get()
+        data[key] = val
+        if key == 'announcement':
+            data['announcement_id'] = int(time.time())
+        _write_atomic(F_CONFIG, _json_mod.dumps(data, ensure_ascii=False, indent=1))
+        audit_log('CONFIG', '', key + '=' + str(val)[:60])
+        _cfg_cache['sig'] = None
+    return True, val
+
+
+def cfg_public():
+    c = cfg_get()
+    return {k: c[k] for k in ('dana', 'gopay', 'atas_nama', 'qris_url', 'admin_wa', 'admin_tg', 'announcement',
+                              'announcement_id', 'maintenance', 'maintenance_msg', 'dana_down', 'gopay_down', 'qris_down')}
+
+
+@app.route('/api/config', methods=['GET'])
+def api_config():
+    return jsonify({"status": "OK", "config": cfg_public()})
+
+
+# ---------- user_map (pencarian akun instan) ----------
+F_USERMAP = os.path.join(DATA_DIR, "user_map.txt")
+_um_cache = {'sig': None, 'rows': {}}
+
+
+def _um_load():
+    with usermap_lock:
+        try:
+            st = os.stat(F_USERMAP)
+            sig = (st.st_mtime_ns, st.st_size)
+        except FileNotFoundError:
+            sig = None
+        if sig != _um_cache['sig']:
+            rows = {}
+            if sig is not None:
+                with open(F_USERMAP, 'r', encoding='utf-8') as f:
+                    for ln in f:
+                        p = ln.rstrip('\n').split('|')
+                        if len(p) >= 4 and p[0].isdigit():
+                            try:
+                                rows[p[0]] = {'username': p[1], 'nama': p[2], 'last': int(p[3])}
+                            except ValueError:
+                                print('[API] baris user_map rusak dilewati')
+            _um_cache['sig'] = sig
+            _um_cache['rows'] = rows
+        return _um_cache['rows']
+
+
+def user_map_get(chat_id):
+    return _um_load().get(str(chat_id))
+
+
+def user_map_find_username(name):
+    name = str(name).lstrip('@').lower()
+    for cid, r in _um_load().items():
+        if r['username'].lower() == name and name:
+            return cid, r
+    return None, None
+
+
+def user_map_update(chat_id, username=None, nama=None, force=False):
+    try:
+        chat_id = str(chat_id)
+        if not chat_id.isdigit():
+            return
+        now = int(time.time())
+        username = _clean_field(username or '', 40).lstrip('@')
+        nama = _clean_field(nama or '', 60)
+        with usermap_lock:
+            rows = dict(_um_load())
+            cur = rows.get(chat_id)
+            if cur and not force and now - cur['last'] < 600 and (not username or cur['username'] == username) \
+                    and (not nama or cur['nama'] == nama):
+                return
+            rows[chat_id] = {'username': username or (cur['username'] if cur else ''),
+                             'nama': nama or (cur['nama'] if cur else ''), 'last': now}
+            text = ''.join(k + '|' + v['username'] + '|' + v['nama'] + '|' + str(v['last']) + '\n' for k, v in rows.items())
+            _write_atomic(F_USERMAP, text)
+            _um_cache['sig'] = None
+    except Exception as e:
+        print('[API] user_map_update gagal: ' + str(e))
+
+
+# ---------- firewall ----------
+FW_LIMIT = 600           # request / menit / IP
+FW_BLOCK_SECS = 300
+_fw_hits = {}
+_fw_block = {}
+_fw_lock = threading.Lock()
+_MAINT_BLOCK = ('/api/order', '/api/upload-bukti', '/api/cart', '/api/lucky-draw/spin', '/api/redeem-voucher',
+                '/api/checkin', '/api/like', '/api/favorit')
+
+
+@app.before_request
+def _firewall():
+    p = request.path
+    if p == '/':
+        return None
+    ip = _client_ip()
+    now = time.time()
+    if request.method not in ('GET', 'POST', 'OPTIONS', 'HEAD'):
+        return jsonify({"status": "ERROR", "message": "Metode tidak diizinkan"}), 405
+    if len(p) > 200 or len(request.query_string) > 2000 or len(request.headers.get('User-Agent', '')) > 400:
+        return jsonify({"status": "ERROR", "message": "Permintaan tidak valid"}), 400
+    if request.method == 'POST' and p.startswith('/api/') and not request.headers.get('User-Agent'):
+        return jsonify({"status": "ERROR", "message": "Header tidak valid"}), 400
+    with _fw_lock:
+        until = _fw_block.get(ip, 0)
+        if until > now:
+            return jsonify({"status": "ERROR", "code": "FW_BLOCKED", "message": "Terlalu banyak permintaan. Coba lagi beberapa menit lagi.",
+                            "retry_after": int(until - now)}), 429
+        arr = _fw_hits.get(ip)
+        if arr is None:
+            arr = _fw_hits[ip] = []
+        arr.append(now)
+        if len(arr) > FW_LIMIT:
+            cut = now - 60
+            arr[:] = [t for t in arr if t > cut]
+            if len(arr) > FW_LIMIT:
+                _fw_block[ip] = now + FW_BLOCK_SECS
+                _fw_hits.pop(ip, None)
+                print('[FW] IP diblokir sementara: ' + ip)
+                threading.Thread(target=_notify_admin_error, args=('firewall', 'IP ' + ip + ' diblokir 5 menit (spam request)'), daemon=True).start()
+                return jsonify({"status": "ERROR", "code": "FW_BLOCKED", "message": "Terlalu banyak permintaan.",
+                                "retry_after": FW_BLOCK_SECS}), 429
+    if p.startswith(_MAINT_BLOCK) and request.method == 'POST':
+        c = cfg_get()
+        if c.get('maintenance'):
+            sess = _auth_session()
+            if not sess or sess['chat'] != ADMIN_CHAT_ID:
+                return jsonify({"status": "ERROR", "code": "MAINTENANCE", "message": c.get('maintenance_msg')}), 503
+    return None
+
+
+@app.after_request
+def _security_headers(resp):
+    resp.headers.setdefault('X-Content-Type-Options', 'nosniff')
+    resp.headers.setdefault('Referrer-Policy', 'no-referrer')
+    resp.headers.setdefault('Cache-Control', 'no-store')
+    return resp
+
+
+# ---------- GC + pembersih ----------
+def _prune_dict_by_time(d, max_age, lock=None):
+    now = time.time()
+    try:
+        for k in list(d.keys()):
+            v = d[k]
+            ts = v[-1] if isinstance(v, list) and v else (v if isinstance(v, (int, float)) else None)
+            if ts is not None and now - ts > max_age:
+                d.pop(k, None)
+    except Exception as e:
+        print('[API] prune gagal: ' + str(e))
+
+
+def run_gc_cycle():
+    now = time.time()
+    with _fw_lock:
+        for ip in list(_fw_hits.keys()):
+            _fw_hits[ip] = [t for t in _fw_hits[ip] if now - t < 60]
+            if not _fw_hits[ip]:
+                _fw_hits.pop(ip, None)
+        for ip in list(_fw_block.keys()):
+            if _fw_block[ip] < now:
+                _fw_block.pop(ip, None)
+    with _rate_lock:
+        for k in list(_rate_buckets.keys()):
+            _rate_buckets[k] = [t for t in _rate_buckets[k] if now - t < 3600]
+            if not _rate_buckets[k]:
+                _rate_buckets.pop(k, None)
+    with _otp_lock:
+        for k in list(_otp.keys()):
+            if _otp[k]['exp'] < now:
+                _otp.pop(k, None)
+        for dct in (_otp_sends, _otp_verify):
+            for k in list(dct.keys()):
+                dct[k] = [t for t in dct[k] if now - t < 3600]
+                if not dct[k]:
+                    dct.pop(k, None)
+    for k in list(_notify_cool.keys()):
+        if now - _notify_cool[k] > 3600:
+            _notify_cool.pop(k, None)
+    for k in list(_geo_cache.keys()):
+        if now - _geo_cache[k][0] > 3600:
+            _geo_cache.pop(k, None)
+    for k in list(_err_notify.keys()):
+        if now - _err_notify[k] > 3600:
+            _err_notify.pop(k, None)
+    for k in list(_recent_uploads.keys()):
+        if now - _recent_uploads[k] > 300:
+            _recent_uploads.pop(k, None)
+    try:
+        _extra_gc(now)
+    except NameError:
+        pass
+    # buang sesi kedaluwarsa dari file
+    try:
+        with sessions_lock:
+            rows = _sess_load()
+            keep = [r for r in rows if int(now) - r['last'] < SESSION_TTL]
+            if len(keep) != len(rows):
+                _sess_save(keep)
+    except Exception as e:
+        print('[API] purge sesi gagal: ' + str(e))
+    return gc.collect()
+
+
+def clean_storage():
+    """Hapus foto bukti > 30 hari, cache avatar > 7 hari, file sementara basi."""
+    now = time.time()
+    removed = 0
+    for folder, max_age in ((F_PROOFS, 30 * 86400), (os.path.join(DATA_DIR, 'avatars'), 7 * 86400)):
+        try:
+            for name in os.listdir(folder):
+                fp = os.path.join(folder, name)
+                if os.path.isfile(fp) and now - os.path.getmtime(fp) > max_age:
+                    os.remove(fp)
+                    removed += 1
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            print('[API] clean_storage ' + folder + ': ' + str(e))
+    try:
+        for name in os.listdir(DATA_DIR):
+            fp = os.path.join(DATA_DIR, name)
+            if os.path.isfile(fp) and ('.tmp.' in name) and now - os.path.getmtime(fp) > 3600:
+                os.remove(fp)
+                removed += 1
+    except Exception as e:
+        print('[API] clean tmp: ' + str(e))
+    return removed
+
+
+_maint_started = False
+
+
+def start_maintenance_threads():
+    global _maint_started
+    if _maint_started:
+        return
+    _maint_started = True
+
+    def loop():
+        last_clean = 0
+        while True:
+            time.sleep(300)
+            try:
+                n = run_gc_cycle()
+                if time.time() - last_clean > 86400:
+                    last_clean = time.time()
+                    print('[API] cleaner: ' + str(clean_storage()) + ' file dihapus')
+                print('[API] gc: ' + str(n) + ' objek dibersihkan')
+            except Exception as e:
+                print('[API] maintenance loop error: ' + str(e))
+                _notify_admin_error('maintenance', e)
+
+    def flusher():
+        while True:
+            time.sleep(60)
+            try:
+                _chat_flush_state()
+            except NameError:
+                pass
+            except Exception as e:
+                print('[API] flush chat state gagal: ' + str(e))
+
+    threading.Thread(target=loop, name='api-gc', daemon=True).start()
+    threading.Thread(target=flusher, name='api-flush', daemon=True).start()
+    threading.Thread(target=_watchers_loop, name='api-watch', daemon=True).start()
+    print('[API] maintenance threads aktif')
+
+
+
+
+
+
+# =====================================================================================
+#  BLOK C — LIKE, FAVORIT, KERANJANG, CHECK-IN, TERLARIS, RATING, KODE UNIK, STRUK HMAC, SYNC
+# =====================================================================================
+from shared_locks import receipt_sig
+
+F_LIKES = os.path.join(DATA_DIR, "likes.txt")
+F_FAVS = os.path.join(DATA_DIR, "favorites.txt")
+F_CART = os.path.join(DATA_DIR, "cart.txt")
+F_CHECKIN = os.path.join(DATA_DIR, "checkin.txt")
+F_REVIEWS = os.path.join(DATA_DIR, "reviews.txt")
+CART_MAX = 20
+_soc_cache = {}
+_stat_cache = {}
+
+
+def _soc_rows(path):
+    try:
+        st = os.stat(path)
+        sig = (st.st_mtime_ns, st.st_size)
+    except FileNotFoundError:
+        return []
+    c = _soc_cache.get(path)
+    if c and c[0] == sig:
+        return c[1]
+    rows = []
+    with open(path, 'r', encoding='utf-8') as f:
+        for ln in f:
+            p = ln.rstrip('\n').split('|')
+            if len(p) >= 3 and p[0].isdigit():
+                rows.append((p[0], p[1], p[2]))
+    _soc_cache[path] = (sig, rows)
+    return rows
+
+
+def _soc_write(path, rows):
+    _write_atomic(path, ''.join(a + '|' + b + '|' + c + '\n' for a, b, c in rows))
+    _soc_cache.pop(path, None)
+
+
+def _soc_counts(path):
+    cnt = {}
+    for _, kode, _ in _soc_rows(path):
+        cnt[kode] = cnt.get(kode, 0) + 1
+    return cnt
+
+
+def _valid_kode(kode):
+    return isinstance(kode, str) and kode in get_all_paket_combined_api()
+
+
+def _soc_toggle(path, chat, kode):
+    with social_lock:
+        rows = list(_soc_rows(path))
+        if any(r[0] == chat and r[1] == kode for r in rows):
+            rows = [r for r in rows if not (r[0] == chat and r[1] == kode)]
+            state = False
+        else:
+            rows.append((chat, kode, str(int(time.time()))))
+            state = True
+        _soc_write(path, rows)
+        return state, sum(1 for r in rows if r[1] == kode)
+
+
+@app.route('/api/like', methods=['POST'])
+@_user_auth
+def api_like():
+    if not _rate_ok('like', 60, 60):
+        return _auth_fail('RATE_LIMIT', 'Terlalu cepat. Pelan-pelan ya.', 429)
+    kode = str(_get_json().get('kode', '')).strip()
+    if not _valid_kode(kode):
+        return jsonify({"status": "ERROR", "message": "Paket tidak ditemukan"}), 404
+    liked, count = _soc_toggle(F_LIKES, g.session['chat'], kode)
+    return jsonify({"status": "OK", "kode": kode, "liked": liked, "count": count})
+
+
+@app.route('/api/favorit', methods=['POST'])
+@_user_auth
+def api_favorit():
+    if not _rate_ok('fav', 60, 60):
+        return _auth_fail('RATE_LIMIT', 'Terlalu cepat. Pelan-pelan ya.', 429)
+    kode = str(_get_json().get('kode', '')).strip()
+    if not _valid_kode(kode):
+        return jsonify({"status": "ERROR", "message": "Paket tidak ditemukan"}), 404
+    fav, count = _soc_toggle(F_FAVS, g.session['chat'], kode)
+    return jsonify({"status": "OK", "kode": kode, "fav": fav, "count": count})
+
+
+@app.route('/api/cart', methods=['POST'])
+@_user_auth
+def api_cart():
+    if not _rate_ok('cart', 60, 60):
+        return _auth_fail('RATE_LIMIT', 'Terlalu cepat. Pelan-pelan ya.', 429)
+    data = _get_json()
+    kode = str(data.get('kode', '')).strip()
+    action = str(data.get('action', 'add')).strip().lower()
+    chat = g.session['chat']
+    if action not in ('add', 'remove'):
+        return jsonify({"status": "ERROR", "message": "Aksi tidak valid"}), 400
+    if action == 'add' and not _valid_kode(kode):
+        return jsonify({"status": "ERROR", "message": "Paket tidak ditemukan"}), 404
+    with social_lock:
+        rows = list(_soc_rows(F_CART))
+        mine = [r for r in rows if r[0] == chat]
+        if action == 'add':
+            if any(r[1] == kode for r in mine):
+                return jsonify({"status": "OK", "in_cart": True, "count": len(mine), "message": "Sudah ada di keranjang"})
+            if len(mine) >= CART_MAX:
+                return jsonify({"status": "ERROR", "message": "Keranjang penuh (maks " + str(CART_MAX) + " paket)"}), 400
+            rows.append((chat, kode, str(int(time.time()))))
+            _soc_write(F_CART, rows)
+            return jsonify({"status": "OK", "in_cart": True, "count": len(mine) + 1})
+        rows = [r for r in rows if not (r[0] == chat and r[1] == kode)]
+        _soc_write(F_CART, rows)
+        return jsonify({"status": "OK", "in_cart": False, "count": len([r for r in rows if r[0] == chat])})
+
+
+@app.route('/api/cart/hapus', methods=['POST'])
+@_user_auth
+def api_cart_hapus():
+    kodes = _get_json().get('kodes', [])
+    if not isinstance(kodes, list) or len(kodes) > CART_MAX:
+        return jsonify({"status": "ERROR", "message": "Daftar paket tidak valid"}), 400
+    kodes = {str(k) for k in kodes}
+    chat = g.session['chat']
+    with social_lock:
+        rows = list(_soc_rows(F_CART))
+        keep = [r for r in rows if not (r[0] == chat and r[1] in kodes)]
+        removed = len(rows) - len(keep)
+        if removed:
+            _soc_write(F_CART, keep)
+    return jsonify({"status": "OK", "removed": removed, "count": len([r for r in keep if r[0] == chat])})
+
+
+def _social_for(chat):
+    likes = _soc_counts(F_LIKES)
+    favs = _soc_counts(F_FAVS)
+    mine_l = {r[1] for r in _soc_rows(F_LIKES) if r[0] == chat}
+    mine_f = [r[1] for r in _soc_rows(F_FAVS) if r[0] == chat]
+    cart = [r[1] for r in _soc_rows(F_CART) if r[0] == chat]
+    return {"likes": {k: [v, k in mine_l] for k, v in likes.items()}, "fav_counts": favs, "favs": mine_f, "cart": cart}
+
+
+@app.route('/api/social', methods=['GET'])
+@_user_auth
+def api_social():
+    d = _social_for(g.session['chat'])
+    d['status'] = 'OK'
+    return jsonify(d)
+
+
+# ---------- check-in harian ----------
+_CHECKIN_BONUS = [1, 1, 2, 2, 3, 3, 5]
+
+
+def _checkin_row(chat):
+    for ln in _read_lines_safe(F_CHECKIN):
+        p = ln.split('|')
+        if len(p) >= 4 and p[0] == chat:
+            try:
+                return {'last': p[1], 'streak': int(p[2]), 'total': int(p[3])}
+            except ValueError:
+                return None
+    return None
+
+
+def _read_lines_safe(path):
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            return [ln.strip() for ln in f if ln.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def _checkin_status(chat):
+    today = datetime.now(WIB).strftime('%Y-%m-%d')
+    row = _checkin_row(chat)
+    if not row:
+        return {"done_today": False, "streak": 0, "next_bonus": _CHECKIN_BONUS[0]}
+    yest = (datetime.now(WIB) - timedelta(days=1)).strftime('%Y-%m-%d')
+    streak = row['streak'] if row['last'] in (today, yest) else 0
+    nxt = _CHECKIN_BONUS[streak % 7] if row['last'] != today else _CHECKIN_BONUS[row['streak'] % 7]
+    return {"done_today": row['last'] == today, "streak": streak, "next_bonus": nxt}
+
+
+@app.route('/api/checkin', methods=['POST'])
+@_user_auth
+def api_checkin():
+    chat = g.session['chat']
+    if not _device_claim('checkin', g.session['dev'], chat):
+        audit('TUYUL?', chat, 'check-in dari perangkat yang dipakai akun lain')
+        return jsonify({"status": "ERROR", "message": "Perangkat ini sudah dipakai akun lain untuk check-in hari ini."}), 403
+    with social_lock:
+        today = datetime.now(WIB).strftime('%Y-%m-%d')
+        yest = (datetime.now(WIB) - timedelta(days=1)).strftime('%Y-%m-%d')
+        row = _checkin_row(chat)
+        if row and row['last'] == today:
+            return jsonify({"status": "ERROR", "code": "ALREADY", "message": "Kamu sudah check-in hari ini. Balik lagi besok!",
+                            "streak": row['streak']}), 400
+        streak = (row['streak'] + 1) if (row and row['last'] == yest) else 1
+        bonus = _CHECKIN_BONUS[(streak - 1) % 7]
+        total = (row['total'] if row else 0) + 1
+        lines = [ln for ln in _read_lines_safe(F_CHECKIN) if not ln.startswith(chat + '|')]
+        lines.append(chat + '|' + today + '|' + str(streak) + '|' + str(total))
+        _write_atomic(F_CHECKIN, '\n'.join(lines) + '\n')
+    new_total = add_user_points(chat, bonus, "Check-in harian (streak " + str(streak) + ")")
+    return jsonify({"status": "OK", "streak": streak, "bonus": bonus, "poin": new_total,
+                    "message": "Check-in berhasil! +" + str(bonus) + " poin (streak " + str(streak) + " hari)"})
+
+
+# ---------- terlaris & rating ----------
+def _cached(name, ttl, fn):
+    now = time.time()
+    c = _stat_cache.get(name)
+    if c and now - c[0] < ttl:
+        return c[1]
+    val = fn()
+    _stat_cache[name] = (now, val)
+    return val
+
+
+def _name_to_kode():
+    return {v['nama']: k for k, v in get_all_paket_combined_api().items()}
+
+
+def _calc_terlaris():
+    allp = get_all_paket_combined_api()
+    n2k = _name_to_kode()
+    score = {k: (5 if v.get('is_custom') else 0) for k, v in allp.items()}
+    cutoff = time.time() - 30 * 86400
+    try:
+        with open(F_ORDERS, 'r', encoding='utf-8') as f:
+            for ln in f:
+                p = ln.split('|')
+                if len(p) >= 9 and p[7].strip() == 'BERHASIL' and p[8].strip().isdigit() and int(p[8]) >= cutoff:
+                    k = n2k.get(p[4])
+                    if k in score:
+                        score[k] += 10
+    except FileNotFoundError:
+        pass
+    for ln in _read_lines_safe(os.path.join(DATA_DIR, 'testimoni_grup.txt')):
+        p = ln.split('|')
+        if len(p) >= 4 and p[0].isdigit() and int(p[0]) >= cutoff:
+            k = n2k.get(p[2])
+            if k in score:
+                score[k] += 3
+    for k, v in _soc_counts(F_LIKES).items():
+        if k in score:
+            score[k] += 2 * v
+    for k, v in _soc_counts(F_FAVS).items():
+        if k in score:
+            score[k] += 3 * v
+    ranked = sorted(score.items(), key=lambda x: (-x[1], x[0]))
+    return {k: i + 1 for i, (k, sc) in enumerate(ranked[:4])}
+
+
+def _calc_ratings():
+    n2k = _name_to_kode()
+    resi_k = {}
+    try:
+        with open(F_ORDERS, 'r', encoding='utf-8') as f:
+            for ln in f:
+                p = ln.split('|')
+                if len(p) >= 8:
+                    resi_k[p[6].strip().upper()] = n2k.get(p[4])
+    except FileNotFoundError:
+        pass
+    agg = {}
+    for ln in _read_lines_safe(F_REVIEWS):
+        p = ln.split('|')
+        if len(p) >= 5 and p[2].isdigit() and 1 <= int(p[2]) <= 5:
+            k = resi_k.get(p[4].strip().upper())
+            if k:
+                a = agg.setdefault(k, [0, 0])
+                a[0] += int(p[2])
+                a[1] += 1
+    return {k: (round(v[0] / v[1], 1), v[1]) for k, v in agg.items()}
+
+
+def _enrich_paket_list(paket_list):
+    likes, favs = _soc_counts(F_LIKES), _soc_counts(F_FAVS)
+    ranks = _cached('terlaris', 45, _calc_terlaris)
+    rat = _cached('ratings', 60, _calc_ratings)
+    newmap = _paket_new_map()
+    for p in paket_list:
+        k = p['kode']
+        p['likes'] = likes.get(k, 0)
+        p['favs'] = favs.get(k, 0)
+        p['terlaris'] = ranks.get(k, 0)
+        r = rat.get(k)
+        p['rating'] = r[0] if r else 0
+        p['rating_n'] = r[1] if r else 0
+        p['is_new'] = k in newmap
+    return paket_list
+
+
+# ---------- kode unik 3 digit ----------
+def _pick_unique_code():
+    used = set()
+    try:
+        with open(F_ORDERS, 'r', encoding='utf-8') as f:
+            for ln in f:
+                p = ln.split('|')
+                if len(p) >= 8 and p[7].strip() == 'PENDING':
+                    d = ''.join(ch for ch in p[5] if ch.isdigit())
+                    if d and '|POIN' not in ln:
+                        used.add(int(d) % 1000)
+    except FileNotFoundError:
+        pass
+    free = [c for c in range(101, 500) if c not in used]
+    return secrets.choice(free or list(range(101, 500)))
+
+
+# ---------- struk anti-palsu (HMAC) ----------
+_orig_get_order_by_resi = get_order_by_resi
+_orig_get_user_orders_list = get_user_orders_list
+
+
+def get_order_by_resi(resi):
+    o = _orig_get_order_by_resi(resi)
+    if o and o.get('status') == 'BERHASIL':
+        o['receipt'] = receipt_sig(o['resi'], o['chat_id'], o['paket'], o['harga'])
+    return o
+
+
+def get_user_orders_list(chat_id, limit=15):
+    lst = _orig_get_user_orders_list(chat_id, limit)
+    for o in lst:
+        if o.get('status') == 'BERHASIL':
+            o['receipt'] = receipt_sig(o['resi'], str(chat_id), o['paket'], o['harga'])
+    return lst
+
+
+@app.route('/api/receipt/verify', methods=['GET'])
+def api_receipt_verify():
+    if not _rate_ok('receipt', 20, 60):
+        return _auth_fail('RATE_LIMIT', 'Terlalu banyak permintaan.', 429)
+    resi = request.args.get('resi', '').strip().upper()
+    sig = request.args.get('sig', '').strip().upper()
+    o = _orig_get_order_by_resi(resi) if resi else None
+    if not o or o['status'] != 'BERHASIL':
+        return jsonify({"status": "OK", "valid": False, "message": "Struk tidak ditemukan atau belum berhasil."})
+    exp = receipt_sig(o['resi'], o['chat_id'], o['paket'], o['harga'])
+    ok = bool(sig) and hmac.compare_digest(exp, sig)
+    cid = o['chat_id']
+    return jsonify({"status": "OK", "valid": ok, "paket": o['paket'] if ok else None, "harga": o['harga'] if ok else None,
+                    "tanggal": o['tanggal'] if ok else None, "pembeli": ("User***" + cid[-4:]) if ok else None,
+                    "message": "Struk ASLI dan terverifikasi." if ok else "Kode struk TIDAK COCOK. Kemungkinan palsu."})
+
+
+# ---------- sync real-time ----------
+def _sync_version():
+    allp = get_all_paket_combined_api()
+    stocks = read_stocks()
+    fd, _ = read_flashsale()
+    c = cfg_get()
+    blob = _json_mod.dumps([[(k, v['nama'], v['harga'], v['poin'], stocks.get(k)) for k, v in sorted(allp.items())],
+                            fd, c.get('announcement_id'), c.get('maintenance'), c.get('dana'), c.get('qris_url')], default=str)
+    return hashlib.sha1(blob.encode()).hexdigest()[:12]
+
+
+@app.route('/api/sync', methods=['GET'])
+def api_sync():
+    c = cfg_public()
+    fd, fsisa = read_flashsale()
+    out = {"status": "OK", "ver": _sync_version(), "maintenance": bool(c['maintenance']), "maintenance_msg": c['maintenance_msg'],
+           "announcement": c['announcement'], "announcement_id": c['announcement_id'], "flash": [fd, fsisa],
+           "server_time": int(time.time()), "build": _build_version(),
+           "pay_down": {"dana": bool(c["dana_down"]), "gopay": bool(c["gopay_down"]), "qris": bool(c["qris_down"])},
+           "config": {k: c[k] for k in ('dana', 'gopay', 'atas_nama', 'qris_url', 'admin_wa', 'admin_tg')}}
+    sess = _auth_session()
+    if sess:
+        chat = sess['chat']
+        out['me'] = {"chat_id": chat, "poin": read_points(chat), "checkin": _checkin_status(chat), "is_admin": chat == ADMIN_CHAT_ID}
+        try:
+            out['me']['chat_unread'] = chat_presence_touch_user(chat)
+            if chat == ADMIN_CHAT_ID:
+                out['me']['admin_unread'] = chat_admin_unread_total()
+                chat_presence_touch_admin()
+        except NameError:
+            pass
+    return jsonify(out)
+
+
+
+
+# =====================================================================================
+#  BLOK D — CHAT USER <-> ADMIN (ceklis ala WhatsApp, lampiran, avatar, jembatan Telegram)
+#  chat_messages.txt : id|ts|thread|sender|kind|text|media|fname|size
+#      sender: u (user) / a (admin) / s (sistem)   kind: text / image / file / order
+#  chat_state.txt    : thread|role|delivered_upto|read_upto|last_seen
+# =====================================================================================
+F_CHAT = os.path.join(DATA_DIR, "chat_messages.txt")
+F_CHAT_STATE = os.path.join(DATA_DIR, "chat_state.txt")
+CHAT_DIR = os.path.join(DATA_DIR, "chat_media")
+ONLINE_WINDOW = 30
+CHAT_MAX_TEXT = 2000
+CHAT_MAX_FILE = 20 * 1024 * 1024
+_IMG_EXT = {'jpg', 'jpeg', 'png', 'webp', 'gif'}
+_EXT_USER = _IMG_EXT | {'pdf', 'txt', 'zip', 'docx', 'xlsx', 'mp4', 'csv'}
+_EXT_ADMIN = _EXT_USER | {'rar', '7z', 'apk', 'lua', 'json', 'js', 'py', 'mp3', 'm4a', 'ogg', 'doc', 'xls', 'ppt', 'pptx', 'zip'}
+_EXT_BLOCK = {'html', 'htm', 'svg', 'exe', 'bat', 'cmd', 'sh', 'php', 'jsp', 'scr', 'com', 'dll', 'msi'}
+_MAGIC = {'jpg': (b'\xff\xd8\xff',), 'jpeg': (b'\xff\xd8\xff',), 'png': (b'\x89PNG\r\n\x1a\n',),
+          'gif': (b'GIF87a', b'GIF89a'), 'webp': (b'RIFF',)}
+_chat = {'sig': None, 'msgs': [], 'by': {}, 'next': 1}
+_cst = {'sig': None, 'rows': {}, 'dirty': False}
+_adm_seen = [0.0]
+
+
+def _enc(s):
+    return str(s).replace('\\', '\\\\').replace('\n', '\\n').replace('\r', '').replace('|', '\\p')
+
+
+def _dec(s):
+    return re.sub(r'\\(.)', lambda m: {'n': '\n', 'p': '|', '\\': '\\'}.get(m.group(1), m.group(1)), s)
+
+
+def _file_sig(path):
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except FileNotFoundError:
+        return None
+
+
+def _chat_load():
+    with chat_lock:
+        sig = _file_sig(F_CHAT)
+        if sig != _chat['sig']:
+            msgs, by, nxt = [], {}, 1
+            if sig is not None:
+                with open(F_CHAT, 'r', encoding='utf-8') as f:
+                    for ln in f:
+                        p = ln.rstrip('\n').split('|')
+                        if len(p) < 9 or not p[0].isdigit():
+                            continue
+                        try:
+                            m = {'id': int(p[0]), 'ts': int(p[1]), 'thread': p[2], 'sender': p[3], 'kind': p[4],
+                                 'text': _dec(p[5]), 'media': p[6], 'fname': _dec(p[7]), 'size': int(p[8] or 0)}
+                        except ValueError:
+                            continue
+                        msgs.append(m)
+                        by.setdefault(m['thread'], []).append(m)
+                        nxt = max(nxt, m['id'] + 1)
+            _chat.update(sig=sig, msgs=msgs, by=by, next=nxt)
+        return _chat
+
+
+def _chat_append(thread, sender, kind, text='', media='', fname='', size=0):
+    with chat_lock:
+        c = _chat_load()
+        m = {'id': c['next'], 'ts': int(time.time()), 'thread': str(thread), 'sender': sender, 'kind': kind,
+             'text': str(text)[:CHAT_MAX_TEXT], 'media': media, 'fname': fname, 'size': int(size)}
+        line = '|'.join([str(m['id']), str(m['ts']), m['thread'], sender, kind, _enc(m['text']), media, _enc(fname), str(m['size'])]) + '\n'
+        with _safe_lock('chat'):
+            with open(F_CHAT, 'a', encoding='utf-8') as f:
+                f.write(line)
+        c['msgs'].append(m)
+        c['by'].setdefault(m['thread'], []).append(m)
+        c['next'] = m['id'] + 1
+        c['sig'] = _file_sig(F_CHAT)
+        return m
+
+
+def _cs_load():
+    with chat_lock:
+        sig = _file_sig(F_CHAT_STATE)
+        if sig != _cst['sig'] and not _cst['dirty']:
+            rows = {}
+            if sig is not None:
+                with open(F_CHAT_STATE, 'r', encoding='utf-8') as f:
+                    for ln in f:
+                        p = ln.rstrip('\n').split('|')
+                        if len(p) >= 5 and p[1] in ('u', 'a'):
+                            try:
+                                rows[(p[0], p[1])] = {'deliv': int(p[2]), 'read': int(p[3]), 'seen': float(p[4])}
+                            except ValueError:
+                                continue
+            _cst['rows'] = rows
+            _cst['sig'] = sig
+        return _cst['rows']
+
+
+def _cs(thread, role):
+    rows = _cs_load()
+    return rows.setdefault((str(thread), role), {'deliv': 0, 'read': 0, 'seen': 0.0})
+
+
+def _cs_save():
+    with chat_lock:
+        rows = _cst['rows']
+        text = ''.join(t + '|' + r + '|' + str(v['deliv']) + '|' + str(v['read']) + '|' + str(int(v['seen'])) + '\n' for (t, r), v in rows.items())
+        with _safe_lock('chat_state'):
+            _write_atomic(F_CHAT_STATE, text)
+        _cst['dirty'] = False
+        _cst['sig'] = _file_sig(F_CHAT_STATE)
+
+
+def _calc_acc_ts():
+    d = {}
+    for ln in _read_lines_safe(F_ORDERS):
+        p = ln.split('|')
+        if len(p) >= 9 and p[7].strip() == 'BERHASIL' and p[8].strip().isdigit():
+            d[p[0]] = max(d.get(p[0], 0), int(p[8]))
+    return d
+
+
+def _chat_flush_state():
+    if _cst['dirty']:
+        _cs_save()
+
+
+def _thread_max(thread, sender):
+    ids = [m['id'] for m in _chat_load()['by'].get(str(thread), []) if m['sender'] in sender]
+    return max(ids) if ids else 0
+
+
+def _online(role, thread=None):
+    now = time.time()
+    if role == 'a':
+        return now - _adm_seen[0] < ONLINE_WINDOW
+    return now - _cs(thread, 'u')['seen'] < ONLINE_WINDOW
+
+
+def chat_presence_touch_user(thread):
+    """User terlihat online -> semua pesan admin/sistem 'sampai' di perangkatnya. Return jumlah belum dibaca."""
+    with chat_lock:
+        st = _cs(thread, 'u')
+        st['seen'] = time.time()
+        mx = _thread_max(thread, ('a', 's'))
+        if mx > st['deliv']:
+            st['deliv'] = mx
+            _cst['dirty'] = True
+        return sum(1 for m in _chat_load()['by'].get(str(thread), []) if m['sender'] in ('a', 's') and m['id'] > st['read'])
+
+
+def chat_presence_touch_admin():
+    with chat_lock:
+        _adm_seen[0] = time.time()
+        for thread in list(_chat_load()['by'].keys()):
+            st = _cs(thread, 'a')
+            mx = _thread_max(thread, ('u', 's'))
+            if mx > st['deliv']:
+                st['deliv'] = mx
+                _cst['dirty'] = True
+
+
+def chat_admin_unread_total():
+    tot = 0
+    for thread, lst in _chat_load()['by'].items():
+        rd = _cs(thread, 'a')['read']
+        tot += sum(1 for m in lst if m['sender'] in ('u', 's') and m['id'] > rd)
+    return tot
+
+
+def _order_info(resi):
+    o = get_order_by_resi(resi)
+    if not o:
+        return None
+    return {'resi': o['resi'], 'paket': o['paket'], 'harga': o['harga'], 'status': o['status'], 'metode': o.get('metode', ''),
+            'receipt': o.get('receipt', '')}
+
+
+def _msg_out(m, viewer):
+    d = {'id': m['id'], 'ts': m['ts'], 'sender': m['sender'], 'kind': m['kind'], 'text': m['text'],
+         'media': m['media'], 'fname': m['fname'], 'size': m['size']}
+    if m['kind'] == 'order':
+        d['order'] = _order_info(m['text'])
+    if m['sender'] == viewer:
+        peer = 'a' if viewer == 'u' else 'u'
+        ps = _cs(m['thread'], peer)
+        d['st'] = 'read' if m['id'] <= ps['read'] else ('delivered' if m['id'] <= ps['deliv'] else 'sent')
+    return d
+
+
+def _my_msgs(thread, viewer, after, limit=100):
+    lst = _chat_load()['by'].get(str(thread), [])
+    new = [m for m in lst if m['id'] > after]
+    if after == 0:
+        new = new[-limit:]
+    st_map = {}
+    for m in lst[-60:]:
+        if m['sender'] == viewer:
+            st_map[m['id']] = _msg_out(m, viewer)['st']
+    return [_msg_out(m, viewer) for m in new], st_map
+
+
+def _tg_name_of(thread):
+    r = user_map_get(thread) or {}
+    nm = r.get('nama') or 'User'
+    return nm, r.get('username', '')
+
+
+_tg_notify_cool = {}
+
+
+def _tg_api(method, data=None, files=None, timeout=20):
+    try:
+        if not TELEGRAM_TOKEN:
+            return False
+        r = req.post('https://api.telegram.org/bot' + TELEGRAM_TOKEN + '/' + method, data=data, files=files, timeout=timeout)
+        return r.status_code == 200
+    except Exception as e:
+        print('[API] telegram ' + method + ' gagal: ' + str(e))
+        return False
+
+
+def _chat_notify_admin(thread, m):
+    try:
+        if _online('a'):
+            return
+        nm, un = _tg_name_of(thread)
+        body = m['text'] if m['kind'] in ('text',) else ('📎 ' + (m['fname'] or 'file') if m['kind'] in ('image', 'file') else '🧾 Bukti pembayaran masuk: ' + m['text'])
+        if m['kind'] in ('image', 'file') and m['text']:
+            body += '\n' + m['text']
+        txt = ("💬 <b>Chat APK</b> — " + _esc(nm) + (" (@" + _esc(un) + ")" if un else "") + "\n"
+               "🆔 <code>" + thread + "</code>\n\n" + _esc(body) + "\n\n↩️ <i>Balas (reply) pesan ini untuk membalas user.</i>\n🧵 TID:" + thread)
+        send_message_to_telegram(ADMIN_TELEGRAM_ID, txt)
+        if m['kind'] in ('image', 'file') and m['media']:
+            fp = os.path.join(CHAT_DIR, m['media'])
+            if os.path.isfile(fp):
+                with open(fp, 'rb') as f:
+                    _tg_api('sendDocument', {'chat_id': ADMIN_TELEGRAM_ID, 'caption': '🧵 TID:' + thread + '\n' + (m['fname'] or '')},
+                            {'document': (m['fname'] or m['media'], f)}, timeout=40)
+    except Exception as e:
+        print('[API] notif chat ke admin gagal: ' + str(e))
+
+
+def _chat_notify_user(thread, m):
+    try:
+        now = time.time()
+        if _online('u', thread) or now - _tg_notify_cool.get(thread, 0) < 300:
+            return
+        _tg_notify_cool[thread] = now
+        body = m['text'] if m['kind'] == 'text' else '📎 Admin mengirim file: ' + (m['fname'] or 'lampiran')
+        send_message_to_telegram(thread, "💬 <b>Pesan baru dari Admin Pakel Store</b>\n\n" + _esc(body[:300]) + "\n\nBuka APK → menu <b>Chat</b> untuk membalas.")
+    except Exception as e:
+        print('[API] notif chat ke user gagal: ' + str(e))
+
+
+def chat_user_post(thread, text='', media='', fname='', size=0, kind='text'):
+    m = _chat_append(thread, 'u', kind, text, media, fname, size)
+    if _online('a'):
+        with chat_lock:
+            st = _cs(thread, 'a')
+            st['deliv'] = max(st['deliv'], m['id'])
+            _cst['dirty'] = True
+    threading.Thread(target=_chat_notify_admin, args=(thread, m), daemon=True).start()
+    return m
+
+
+def chat_admin_post(thread, text='', media='', fname='', size=0, kind='text', notify_user=True):
+    m = _chat_append(thread, 'a', kind, text, media, fname, size)
+    if _online('u', thread):
+        with chat_lock:
+            st = _cs(thread, 'u')
+            st['deliv'] = max(st['deliv'], m['id'])
+            _cst['dirty'] = True
+    if notify_user:
+        threading.Thread(target=_chat_notify_user, args=(thread, m), daemon=True).start()
+    return m
+
+
+def _chat_order_card(thread, resi):
+    thread = str(thread)
+    for m in _chat_load()['by'].get(thread, []):
+        if m['kind'] == 'order' and m['text'] == resi:
+            return m
+    m = _chat_append(thread, 's', 'order', resi)
+    threading.Thread(target=_chat_notify_admin, args=(thread, m), daemon=True).start()
+    return m
+
+
+def _clean_fname(n):
+    n = os.path.basename(str(n or 'file')).replace('\x00', '')
+    n = re.sub(r'[^A-Za-z0-9._\- ()]', '_', n).strip(' .')
+    return (n or 'file')[:80]
+
+
+def _chat_save_upload(sender):
+    """Validasi + simpan lampiran. Return (media, fname, size, kind) atau (None, pesan_error, status, None)."""
+    f = request.files.get('file')
+    if not f or not f.filename:
+        return None, 'File tidak ditemukan', 400, None
+    fname = _clean_fname(f.filename)
+    ext = fname.rsplit('.', 1)[-1].lower() if '.' in fname else ''
+    allowed = _EXT_ADMIN if sender == 'a' else _EXT_USER
+    if ext in _EXT_BLOCK or ext not in allowed:
+        return None, 'Tipe file .' + (ext or '?') + ' tidak diizinkan', 400, None
+    data = f.read(CHAT_MAX_FILE + 1)
+    if len(data) > CHAT_MAX_FILE:
+        return None, 'Ukuran file maksimal 20 MB', 413, None
+    if not data:
+        return None, 'File kosong', 400, None
+    if ext in _MAGIC and not any(data.startswith(s) for s in _MAGIC[ext]):
+        return None, 'Isi file tidak cocok dengan tipenya', 400, None
+    os.makedirs(CHAT_DIR, exist_ok=True)
+    media = secrets.token_hex(8) + '.' + ext
+    _atomic = os.path.join(CHAT_DIR, media)
+    with open(_atomic + '.part', 'wb') as out:
+        out.write(data)
+    os.replace(_atomic + '.part', _atomic)
+    return media, fname, len(data), ('image' if ext in _IMG_EXT else 'file')
+
+
+def _int_arg(name, default=0):
+    try:
+        return max(0, int(request.args.get(name, default)))
+    except (TypeError, ValueError):
+        return default
+
+
+# ---------- endpoint USER ----------
+@app.route('/api/chat/sync', methods=['GET'])
+@_user_auth
+def api_chat_sync():
+    thread = g.session['chat']
+    chat_presence_touch_user(thread)
+    msgs, st_map = _my_msgs(thread, 'u', _int_arg('after'))
+    return jsonify({"status": "OK", "msgs": msgs, "st_map": st_map,
+                    "peer": {"online": _online('a'), "last_seen": int(_adm_seen[0])}})
+
+
+@app.route('/api/chat/send', methods=['POST'])
+@_user_auth
+def api_chat_send():
+    if not _rate_ok('chat_send', 40, 60):
+        return _auth_fail('RATE_LIMIT', 'Terlalu cepat mengirim pesan. Tunggu sebentar.', 429)
+    text = str(_get_json().get('text', '')).strip()
+    if not text or len(text) > CHAT_MAX_TEXT:
+        return jsonify({"status": "ERROR", "message": "Pesan kosong atau lebih dari " + str(CHAT_MAX_TEXT) + " karakter"}), 400
+    m = chat_user_post(g.session['chat'], text)
+    return jsonify({"status": "OK", "msg": _msg_out(m, 'u')})
+
+
+@app.route('/api/chat/upload', methods=['POST'])
+@_user_auth
+def api_chat_upload():
+    if not _rate_ok('chat_upload', 10, 60):
+        return _auth_fail('RATE_LIMIT', 'Terlalu banyak unggahan. Tunggu sebentar.', 429)
+    media, fname, size, kind = _chat_save_upload('u')
+    if media is None:
+        return jsonify({"status": "ERROR", "message": fname}), size
+    cap = _clean_field(request.form.get('text', ''), 300)
+    m = chat_user_post(g.session['chat'], cap, media, fname, size, kind)
+    return jsonify({"status": "OK", "msg": _msg_out(m, 'u')})
+
+
+@app.route('/api/chat/mark-read', methods=['POST'])
+@_user_auth
+def api_chat_mark_read():
+    thread = g.session['chat']
+    try:
+        upto = int(_get_json().get('upto', 0))
+    except (TypeError, ValueError):
+        upto = 0
+    with chat_lock:
+        st = _cs(thread, 'u')
+        st['seen'] = time.time()
+        upto = min(upto, _thread_max(thread, ('a', 's')))
+        if upto > st['read']:
+            st['read'] = upto
+            st['deliv'] = max(st['deliv'], upto)
+            _cs_save()
+    return jsonify({"status": "OK", "read": st['read']})
+
+
+def _send_media(name, thread, admin):
+    if not re.fullmatch(r'[0-9a-f]{16}\.[a-z0-9]{2,5}', name):
+        return jsonify({"status": "ERROR", "message": "Berkas tidak valid"}), 400
+    m = next((x for x in reversed(_chat_load()['msgs']) if x['media'] == name), None)
+    if not m or (not admin and m['thread'] != thread):
+        return jsonify({"status": "ERROR", "message": "Berkas tidak ditemukan"}), 404
+    ext = name.rsplit('.', 1)[-1]
+    from flask import send_from_directory
+    return send_from_directory(CHAT_DIR, name, as_attachment=(ext not in _IMG_EXT), download_name=m['fname'] or name)
+
+
+@app.route('/api/chat/media/<name>', methods=['GET'])
+@_user_auth
+def api_chat_media(name):
+    return _send_media(name, g.session['chat'], False)
+
+
+# ---------- endpoint ADMIN (token admin) ----------
+def _admin_guard():
+    if not _admin_verify_token(request):
+        return jsonify({"status": "UNAUTHORIZED"}), 401
+    chat_presence_touch_admin()
+    return None
+
+
+@app.route('/api/admin/chat/threads', methods=['GET'])
+def api_admin_chat_threads():
+    bad = _admin_guard()
+    if bad:
+        return bad
+    out = []
+    accmap = _cached('acc_ts', 20, _calc_acc_ts)
+    for thread, lst in _chat_load()['by'].items():
+        last = lst[-1]
+        rd = _cs(thread, 'a')['read']
+        nm, un = _tg_name_of(thread)
+        prev = last['text'] if last['kind'] == 'text' else ('📎 ' + (last['fname'] or 'file') if last['kind'] in ('image', 'file') else '🧾 Order ' + last['text'])
+        acc_ts = accmap.get(thread, 0)
+        out.append({'thread': thread, 'nama': nm, 'username': un, 'last_text': prev[:80], 'last_ts': last['ts'],
+                    'last_acc_ts': acc_ts, 'acc_new': bool(acc_ts and time.time() - acc_ts < 86400),
+                    'unread': sum(1 for m in lst if m['sender'] in ('u', 's') and m['id'] > rd),
+                    'online': _online('u', thread), 'last_seen': int(_cs(thread, 'u')['seen'])})
+    out.sort(key=lambda x: -x['last_ts'])
+    return jsonify({"status": "OK", "threads": out[:200], "admin_unread": chat_admin_unread_total()})
+
+
+@app.route('/api/admin/chat/messages', methods=['GET'])
+def api_admin_chat_messages():
+    bad = _admin_guard()
+    if bad:
+        return bad
+    thread = request.args.get('thread', '').strip()
+    if not re.fullmatch(r'\d{8,15}', thread):
+        return jsonify({"status": "ERROR", "message": "thread tidak valid"}), 400
+    msgs, st_map = _my_msgs(thread, 'a', _int_arg('after'))
+    nm, un = _tg_name_of(thread)
+    acc = None
+    try:
+        for ln in reversed(_read_lines_safe(F_ORDERS)):
+            p = ln.split('|')
+            if len(p) >= 8 and p[0] == thread and p[7].strip() == 'BERHASIL':
+                acc = {'resi': p[6], 'paket': p[4], 'harga': p[5], 'tanggal': p[1]}
+                break
+    except Exception as e:
+        print('[API] banner acc gagal: ' + str(e))
+    return jsonify({"status": "OK", "msgs": msgs, "st_map": st_map, "nama": nm, "username": un, "last_acc_order": acc,
+                    "peer": {"online": _online('u', thread), "last_seen": int(_cs(thread, 'u')['seen'])}})
+
+
+@app.route('/api/admin/chat/send', methods=['POST'])
+def api_admin_chat_send():
+    bad = _admin_guard()
+    if bad:
+        return bad
+    d = _get_json()
+    thread = str(d.get('thread', '')).strip()
+    text = str(d.get('text', '')).strip()
+    if not re.fullmatch(r'\d{8,15}', thread) or not text or len(text) > CHAT_MAX_TEXT:
+        return jsonify({"status": "ERROR", "message": "thread/pesan tidak valid"}), 400
+    m = chat_admin_post(thread, text)
+    return jsonify({"status": "OK", "msg": _msg_out(m, 'a')})
+
+
+@app.route('/api/admin/chat/upload', methods=['POST'])
+def api_admin_chat_upload():
+    bad = _admin_guard()
+    if bad:
+        return bad
+    thread = request.form.get('thread', '').strip()
+    if not re.fullmatch(r'\d{8,15}', thread):
+        return jsonify({"status": "ERROR", "message": "thread tidak valid"}), 400
+    media, fname, size, kind = _chat_save_upload('a')
+    if media is None:
+        return jsonify({"status": "ERROR", "message": fname}), size
+    m = chat_admin_post(thread, _clean_field(request.form.get('text', ''), 300), media, fname, size, kind)
+    return jsonify({"status": "OK", "msg": _msg_out(m, 'a')})
+
+
+@app.route('/api/admin/chat/mark-read', methods=['POST'])
+def api_admin_chat_mark_read():
+    bad = _admin_guard()
+    if bad:
+        return bad
+    d = _get_json()
+    thread = str(d.get('thread', '')).strip()
+    if not re.fullmatch(r'\d{8,15}', thread):
+        return jsonify({"status": "ERROR", "message": "thread tidak valid"}), 400
+    try:
+        upto = int(d.get('upto', 0))
+    except (TypeError, ValueError):
+        upto = 0
+    with chat_lock:
+        st = _cs(thread, 'a')
+        upto = min(upto, _thread_max(thread, ('u', 's')))
+        if upto > st['read']:
+            st['read'] = upto
+            st['deliv'] = max(st['deliv'], upto)
+            _cs_save()
+    return jsonify({"status": "OK", "read": st['read']})
+
+
+@app.route('/api/admin/chat/media/<name>', methods=['GET'])
+def api_admin_chat_media(name):
+    bad = _admin_guard()
+    if bad:
+        return bad
+    return _send_media(name, '', True)
+
+
+def chat_admin_post_file(thread, fname, data, caption=''):
+    """Dipakai bot: admin membalas lewat Telegram dengan file -> masuk chat APK. Return (ok, pesan)."""
+    fname = _clean_fname(fname)
+    ext = fname.rsplit('.', 1)[-1].lower() if '.' in fname else ''
+    if ext in _EXT_BLOCK or ext not in _EXT_ADMIN:
+        return False, 'Tipe file .' + (ext or '?') + ' tidak diizinkan'
+    if not data or len(data) > CHAT_MAX_FILE:
+        return False, 'File kosong atau lebih dari 20 MB'
+    if ext in _MAGIC and not any(data.startswith(m) for m in _MAGIC[ext]):
+        return False, 'Isi file tidak cocok dengan tipenya'
+    os.makedirs(CHAT_DIR, exist_ok=True)
+    media = secrets.token_hex(8) + '.' + ext
+    path = os.path.join(CHAT_DIR, media)
+    with open(path + '.part', 'wb') as f:
+        f.write(data)
+    os.replace(path + '.part', path)
+    chat_admin_post(str(thread), _clean_field(caption, 300), media, fname, len(data), 'image' if ext in _IMG_EXT else 'file')
+    return True, 'ok'
+
+
+# ---------- avatar (foto profil Telegram, di-cache) ----------
+@app.route('/api/user/avatar/<cid>', methods=['GET'], endpoint='api_user_avatar')
+@app.route('/api/avatar/<cid>', methods=['GET'])
+def api_avatar(cid):
+    if not re.fullmatch(r'\d{8,15}', cid):
+        return jsonify({"status": "ERROR"}), 400
+    sess = _auth_session()
+    is_admin_tok = _admin_verify_token(request)
+    if not is_admin_tok and not (sess and (sess['chat'] == cid or cid == ADMIN_CHAT_ID)):
+        return jsonify({"status": "UNAUTHORIZED"}), 401
+    if not _rate_ok('avatar', 60, 60):
+        return jsonify({"status": "ERROR"}), 429
+    os.makedirs(os.path.join(DATA_DIR, 'avatars'), exist_ok=True)
+    fp = os.path.join(DATA_DIR, 'avatars', cid + '.jpg')
+    none = os.path.join(DATA_DIR, 'avatars', cid + '.none')
+    now = time.time()
+    fresh = os.path.isfile(fp) and now - os.path.getmtime(fp) < 86400
+    if not fresh and not (os.path.isfile(none) and now - os.path.getmtime(none) < 21600) and TELEGRAM_TOKEN:
+        try:
+            r = req.get('https://api.telegram.org/bot' + TELEGRAM_TOKEN + '/getUserProfilePhotos', params={'user_id': cid, 'limit': 1}, timeout=6).json()
+            photos = (r.get('result') or {}).get('photos') or []
+            if photos:
+                sizes = photos[0]
+                fid = sizes[min(1, len(sizes) - 1)]['file_id']
+                gf = req.get('https://api.telegram.org/bot' + TELEGRAM_TOKEN + '/getFile', params={'file_id': fid}, timeout=6).json()
+                path = gf['result']['file_path']
+                img = req.get('https://api.telegram.org/file/bot' + TELEGRAM_TOKEN + '/' + path, timeout=10).content
+                if img[:3] == b'\xff\xd8\xff':
+                    _write_atomic_bytes(fp, img)
+                    fresh = True
+            if not fresh:
+                open(none, 'w').close()
+        except Exception as e:
+            print('[API] avatar gagal: ' + str(e))
+            try:
+                open(none, 'w').close()
+            except OSError:
+                pass
+    if os.path.isfile(fp):
+        from flask import send_file
+        resp = send_file(fp, mimetype='image/jpeg')
+        resp.headers['Cache-Control'] = 'private, max-age=3600'
+        return resp
+    return jsonify({"status": "ERROR", "message": "Tidak ada foto"}), 404
+
+
+def _write_atomic_bytes(path, data):
+    tmp = path + '.tmp.' + str(threading.get_ident())
+    with open(tmp, 'wb') as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+
+
+# =====================================================================================
+#  BLOK E — ADMIN EXTRAS: CONFIG, MAINTENANCE, BACKUP, CEK SEHAT, EXEC-CMD, WISHLIST RESTOCK
+# =====================================================================================
+F_CMD_AUDIT = os.path.join(DATA_DIR, "cmd_audit.txt")
+F_LAST_BACKUP = os.path.join(DATA_DIR, "last_backup.txt")
+
+
+def send_backup_to_admin(reason='manual', daily=False):
+    """Kirim SEMUA file data (ZIP, dipecah <45MB) ke Telegram admin. Return jumlah ZIP terkirim."""
+    parts = build_backup_zips(label='' if daily else time.strftime('%H%M%S', time.gmtime(time.time() + 7 * 3600)))
+    sent = 0
+    for name, data in parts:
+        ok = _tg_api('sendDocument', {'chat_id': ADMIN_TELEGRAM_ID, 'caption': '🗄️ Backup data (' + reason + ') — ' + _wib_now()},
+                     {'document': (name, data)}, timeout=60)
+        sent += 1 if ok else 0
+    if sent:
+        try:
+            _write_atomic(F_LAST_BACKUP, str(int(time.time())))
+        except Exception as e:
+            print('[API] tulis last_backup gagal: ' + str(e))
+    return sent, len(parts)
+
+
+def _wishlist_alert(old, new):
+    from shared_locks import favorite_users_of, stocks_restocked_from_zero
+    kodes = stocks_restocked_from_zero(old, new)
+    if not kodes:
+        return
+    allp = get_all_paket_combined_api()
+
+    def run():
+        for k in kodes:
+            nama = allp.get(k, {}).get('nama', k)
+            for uid in favorite_users_of(k)[:300]:
+                try:
+                    _api_write_inbox(uid, 'restock', '🔥 Favoritmu restock!', nama + ' tersedia lagi. Buruan order!')
+                    send_message_to_telegram(uid, "🔥 <b>FAVORITMU RESTOCK!</b>\n\n📦 " + _esc(nama) + " tersedia lagi.\nBuruan order sebelum habis lagi!")
+                    time.sleep(0.05)
+                except Exception as e:
+                    print('[API] wishlist alert gagal: ' + str(e))
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+_write_stocks_dict_raw = _write_stocks_dict
+
+
+def _write_stocks_dict(stocks):
+    old = read_stocks()
+    _write_stocks_dict_raw(stocks)
+    try:
+        _wishlist_alert(old, stocks)
+    except Exception as e:
+        print('[API] wishlist hook gagal: ' + str(e))
+
+
+def _extra_gc(now):
+    for k in list(_pw_ok.keys()):
+        if _pw_ok[k] < now:
+            _pw_ok.pop(k, None)
+    for k in list(_reset_tok.keys()):
+        if _reset_tok[k]['exp'] < now:
+            _reset_tok.pop(k, None)
+    for k in list(_lock_until.keys()):
+        if _lock_until[k] < now:
+            _lock_until.pop(k, None)
+    for dct in (_pw_fail, _pw_fail_chat):
+        for k in list(dct.keys()):
+            dct[k] = [t for t in dct[k] if now - t < 3600]
+            if not dct[k]:
+                dct.pop(k, None)
+    for k in list(_pw_alert_cool.keys()):
+        if now - _pw_alert_cool[k] > 3600:
+            _pw_alert_cool.pop(k, None)
+    for k in list(_tg_notify_cool.keys()):
+        if now - _tg_notify_cool[k] > 3600:
+            _tg_notify_cool.pop(k, None)
+    _stat_cache.clear()
+
+
+def health_report():
+    L = []
+    up = int(time.time() - _BOOT_TS)
+    L.append('⏱ Uptime        : ' + str(up // 3600) + 'j ' + str(up % 3600 // 60) + 'm')
+    rss = '?'
+    try:
+        with open('/proc/self/status', 'r') as f:
+            for ln in f:
+                if ln.startswith('VmRSS'):
+                    rss = str(int(ln.split()[1]) // 1024) + ' MB'
+    except Exception:
+        try:
+            import resource
+            rss = str(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024) + ' MB (maks)'
+        except Exception as e:
+            rss = 'tidak tersedia (' + str(e) + ')'
+    L.append('🧠 RAM proses    : ' + rss)
+    try:
+        du = shutil.disk_usage(DATA_DIR)
+        L.append('💾 Disk          : ' + str(du.used // 1048576) + ' / ' + str(du.total // 1048576) + ' MB terpakai')
+    except Exception as e:
+        L.append('💾 Disk          : gagal (' + str(e) + ')')
+    L.append('🧵 Thread aktif  : ' + str(threading.active_count()))
+    pend = sum(1 for ln in _read_lines_safe(F_ORDERS) if ln.split('|')[7:8] == ['PENDING'])
+    L.append('📦 Order pending : ' + str(pend))
+    L.append('👥 User terdaftar: ' + str(len(_read_user_ids())) + ' | akun: ' + str(len(_acc_load())))
+    now = int(time.time())
+    L.append('🔐 Sesi aktif    : ' + str(sum(1 for r in _sess_load() if now - r['last'] < SESSION_TTL)) + ' | OTP aktif: ' + str(len(_otp)))
+    try:
+        L.append('💬 Chat belum dibaca admin: ' + str(chat_admin_unread_total()))
+    except Exception as e:
+        L.append('💬 Chat: gagal (' + str(e) + ')')
+    L.append('🚧 Maintenance   : ' + ('AKTIF' if cfg_get().get('maintenance') else 'mati'))
+    L.append('🧱 Firewall      : ' + str(len(_fw_block)) + ' IP diblokir')
+    lb = _read_lines_safe(F_LAST_BACKUP)
+    L.append('🗄 Backup terakhir: ' + (datetime.fromtimestamp(int(lb[0]), WIB).strftime('%d-%m %H:%M WIB') if lb and lb[0].isdigit() else 'belum ada'))
+    L.append('🤖 Modul bot     : ' + ('termuat' if sys.modules.get('pakeltest') else 'TIDAK termuat'))
+    try:
+        rc = app.test_client().get('/')
+        L.append('🌐 Self-test API : HTTP ' + str(rc.status_code))
+    except Exception as e:
+        L.append('🌐 Self-test API : GAGAL ' + str(e))
+    errs = len(_read_lines_safe(F_ERROR_LOG_API))
+    L.append('⚠️ Log error klien: ' + str(errs) + ' baris')
+    for name in ('orders.txt', 'users.txt', 'points.txt', 'stocks.txt', 'sessions.txt', 'chat_messages.txt'):
+        try:
+            L.append('   • ' + name + ' : ' + str(os.path.getsize(os.path.join(DATA_DIR, name))) + ' B')
+        except OSError:
+            L.append('   • ' + name + ' : (belum ada)')
+    return L
+
+
+@app.route('/api/admin/config', methods=['GET', 'POST'])
+def api_admin_config():
+    if not _admin_verify_token(request):
+        return jsonify({"status": "UNAUTHORIZED"}), 401
+    if request.method == 'GET':
+        return jsonify({"status": "OK", "config": cfg_get()})
+    d = _get_json()
+    ok, val = cfg_set(str(d.get('key', '')).strip(), d.get('value', ''))
+    if not ok:
+        return jsonify({"status": "ERROR", "message": val}), 400
+    return jsonify({"status": "OK", "key": d.get('key'), "value": val})
+
+
+@app.route('/api/admin/backup-now', methods=['POST'])
+def api_admin_backup_now():
+    if not _admin_verify_token(request):
+        return jsonify({"status": "UNAUTHORIZED"}), 401
+    threading.Thread(target=send_backup_to_admin, args=('panel admin',), daemon=True).start()
+    return jsonify({"status": "OK", "message": "Backup sedang dikirim ke Telegram admin."})
+
+
+def _cmd_audit(ip, cmd, ok):
+    try:
+        with _safe_lock('cmd_audit'):
+            with open(F_CMD_AUDIT, 'a', encoding='utf-8') as f:
+                f.write(str(int(time.time())) + '|' + ip + '|' + _clean_field(cmd, 200) + '|' + ('ok' if ok else 'err') + '\n')
+    except Exception as e:
+        print('[API] audit cmd gagal: ' + str(e))
+
+
+_CMD_HELP = [
+    ('/help', 'daftar command server'),
+    ('/ceksehat', 'diagnosa RAM, disk, thread, sesi, order, self-test'),
+    ('/backupnow', 'kirim backup ZIP semua data ke Telegram admin'),
+    ('/config', 'lihat konfigurasi (DANA, GoPay, QRIS, admin...)'),
+    ('/setconfig KEY NILAI', 'ubah konfigurasi tanpa edit APK'),
+    ('/maintenance on|off [pesan]', 'saklar mode maintenance'),
+    ('/announce TEKS', 'pengumuman banner di APK (kosongkan: /announce -)'),
+    ('/threads', 'daftar chat user yang masuk'),
+    ('/chat ID PESAN', 'kirim pesan pribadi ke 1 user (muncul di chat APK)'),
+    ('/sessions [ID]', 'jumlah / detail sesi login'),
+    ('/kick ID', 'keluarkan semua perangkat user'),
+    ('/pending', 'order pending'),
+    ('/audit', '15 command terakhir yang dijalankan'),
+    ('/gc', 'bersihkan memori sekarang'),
+    ('/clean', 'hapus bukti >30 hari & cache lama'),
+    ('/receipt RESI KODE', 'cek keaslian struk'),
+]
+
+
+def _run_cmd(cmd):
+    parts = cmd.strip().split(None, 2)
+    head = parts[0].lower().lstrip('/') if parts else ''
+    a1 = parts[1] if len(parts) > 1 else ''
+    rest = parts[2] if len(parts) > 2 else ''
+    O = []
+    if head in ('help', 'cmds', 'menu'):
+        O.append(('info', 'COMMAND SERVER (selain command panel biasa seperti /stats /acc /bc /flash /voucher /setstok ...)'))
+        for c, d in _CMD_HELP:
+            O.append(('out', '  ' + c.ljust(30) + d))
+    elif head == 'ceksehat':
+        O += [('out', x) for x in health_report()]
+    elif head == 'backupnow':
+        sent, total = send_backup_to_admin('exec-cmd')
+        O.append(('ok' if sent == total and total else 'err', 'Backup terkirim: ' + str(sent) + '/' + str(total) + ' ZIP ke Telegram admin'))
+    elif head == 'config':
+        for k, v in cfg_get().items():
+            O.append(('out', '  ' + k.ljust(16) + str(v)))
+    elif head == 'setconfig':
+        if not a1 or (not rest and a1 not in ('announcement', 'maintenance_msg')):
+            O.append(('err', 'Format: /setconfig KEY NILAI  (KEY: ' + ', '.join(sorted(_CFG_DEFAULT)) + ')'))
+        else:
+            ok, val = cfg_set(a1, rest)
+            O.append(('ok' if ok else 'err', (a1 + ' = ' + str(val)) if ok else val))
+    elif head == 'maintenance':
+        if a1.lower() not in ('on', 'off'):
+            O.append(('err', 'Format: /maintenance on|off [pesan]'))
+        else:
+            if rest:
+                cfg_set('maintenance_msg', rest)
+            cfg_set('maintenance', a1)
+            O.append(('ok', 'Maintenance ' + a1.upper() + ' (APK akan otomatis menyesuaikan dalam ±15 detik)'))
+    elif head == 'announce':
+        txt = ' '.join(parts[1:]) if len(parts) > 1 else ''
+        ok, val = cfg_set('announcement', '' if txt.strip() in ('-', '') else txt)
+        O.append(('ok' if ok else 'err', 'Pengumuman: ' + (str(val) or '(dikosongkan)')))
+    elif head == 'threads':
+        th = _chat_load()['by']
+        if not th:
+            O.append(('out', 'Belum ada chat masuk.'))
+        for t, lst in sorted(th.items(), key=lambda x: -x[1][-1]['ts'])[:20]:
+            nm, un = _tg_name_of(t)
+            unread = sum(1 for m in lst if m['sender'] in ('u', 's') and m['id'] > _cs(t, 'a')['read'])
+            O.append(('out', '  ' + t + '  ' + nm + (' @' + un if un else '') + '  belum dibaca: ' + str(unread)))
+    elif head == 'chat':
+        if not re.fullmatch(r'\d{8,15}', a1) or not rest:
+            O.append(('err', 'Format: /chat USERID PESAN'))
+        else:
+            chat_admin_post(a1, rest)
+            O.append(('ok', 'Pesan terkirim ke ' + a1 + ' (muncul di chat APK + notif Telegram bila offline)'))
+    elif head == 'sessions':
+        now = int(time.time())
+        rows = [r for r in _sess_load() if now - r['last'] < SESSION_TTL and (not a1 or r['chat'] == a1)]
+        O.append(('out', 'Sesi aktif: ' + str(len(rows))))
+        for r in rows[:15]:
+            O.append(('out', '  ' + r['chat'] + '  ' + r['ua'] + '  ' + r['ip'] + '  login ' + datetime.fromtimestamp(r['created'], WIB).strftime('%d-%m %H:%M')))
+    elif head == 'kick':
+        if not re.fullmatch(r'\d{8,15}', a1):
+            O.append(('err', 'Format: /kick USERID'))
+        else:
+            O.append(('ok', str(_kick_sessions(a1)) + ' sesi dihapus'))
+    elif head == 'pending':
+        n = 0
+        for ln in _read_lines_safe(F_ORDERS):
+            p = ln.split('|')
+            if len(p) >= 8 and p[7].strip() == 'PENDING':
+                n += 1
+                if n <= 10:
+                    O.append(('out', '  ' + p[6] + '  ' + p[4] + '  ' + p[5] + '  ' + p[0]))
+        O.insert(0, ('info', 'ORDER PENDING: ' + str(n)))
+    elif head == 'audit':
+        for ln in _read_lines_safe(F_CMD_AUDIT)[-15:]:
+            p = ln.split('|')
+            if len(p) >= 4:
+                O.append(('out', datetime.fromtimestamp(int(p[0]), WIB).strftime('%d-%m %H:%M') + '  ' + p[3].ljust(3) + '  ' + p[2]))
+        if not O:
+            O.append(('out', 'Belum ada riwayat.'))
+    elif head == 'gc':
+        O.append(('ok', 'GC selesai, objek dibersihkan: ' + str(run_gc_cycle())))
+    elif head == 'clean':
+        O.append(('ok', 'File dihapus: ' + str(clean_storage())))
+    elif head == 'receipt':
+        o = _orig_get_order_by_resi(a1.upper()) if a1 else None
+        if not o or o['status'] != 'BERHASIL':
+            O.append(('err', 'Resi tidak ditemukan / belum berhasil'))
+        else:
+            ok = bool(rest) and hmac.compare_digest(receipt_sig(o['resi'], o['chat_id'], o['paket'], o['harga']), rest.strip().upper())
+            O.append(('ok' if ok else 'err', 'STRUK ASLI: ' + o['paket'] + ' ' + o['harga'] if ok else 'Kode struk TIDAK cocok (kemungkinan palsu)'))
+    else:
+        return None
+    return O
+
+
+@app.route('/api/admin/exec-cmd', methods=['POST'])
+def api_admin_exec_cmd():
+    if not _admin_verify_token(request):
+        return jsonify({"status": "UNAUTHORIZED"}), 401
+    if not _rate_ok('execcmd', 60, 60):
+        return _auth_fail('RATE_LIMIT', 'Terlalu banyak command. Pelan-pelan.', 429)
+    cmd = str(_get_json().get('cmd', '')).strip()[:500]
+    if not cmd:
+        return jsonify({"status": "ERROR", "message": "Command kosong"}), 400
+    try:
+        out = _run_cmd_x(cmd)
+    except Exception as e:
+        print('[API] exec-cmd error: ' + str(e))
+        _cmd_audit(_client_ip(), cmd, False)
+        return jsonify({"status": "OK", "known": True, "output": [{"t": "err", "text": "Error: " + str(e)}]})
+    if out is None:
+        return jsonify({"status": "OK", "known": False, "output": []})
+    _cmd_audit(_client_ip(), cmd, not any(t == 'err' for t, _ in out))
+    return jsonify({"status": "OK", "known": True, "output": [{"t": t, "text": x} for t, x in out]})
+
+
+
+
+# =====================================================================================
+#  BLOK F — ANTI-CURANG, TOGGLE PEMBAYARAN, GARANSI, POIN, PAKET BARU, FLASH, AUTOPILOT, BUILD
+# =====================================================================================
+from shared_locks import audit_log, detect_kategori, suggest_poin, suggest_stok, draw_status_text, wib_long, migrate_draw_file
+migrate_draw_file()
+
+F_STRIKES = os.path.join(DATA_DIR, "strikes.txt")
+F_PROOFHASH = os.path.join(DATA_DIR, "proof_hashes.txt")
+F_DEVCLAIM = os.path.join(DATA_DIR, "device_claims.txt")
+F_PAKETMETA = os.path.join(DATA_DIR, "paket_meta.txt")
+F_GARANSI = os.path.join(DATA_DIR, "garansi.txt")
+F_INBOX_READ = os.path.join(DATA_DIR, "inbox_read.txt")
+F_POINTTX = os.path.join(DATA_DIR, "poin_transfer.txt")
+_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+
+def audit(event, chat='', detail=''):
+    audit_log(event, chat, detail)
+
+
+# ---------- strike & suspend ----------
+def _strike_rows():
+    rows = {}
+    for ln in _read_lines_safe(F_STRIKES):
+        p = ln.split('|')
+        if len(p) >= 5 and p[0].isdigit():
+            try:
+                rows[p[0]] = {'count': int(p[1]), 'last': int(p[2]), 'until': int(p[3]), 'reason': p[4]}
+            except ValueError:
+                continue
+    return rows
+
+
+def _strike_save(rows):
+    _write_atomic(F_STRIKES, ''.join(k + '|' + str(v['count']) + '|' + str(v['last']) + '|' + str(v['until']) + '|' + _clean_field(v['reason'], 120) + '\n' for k, v in rows.items()))
+
+
+def suspended_until(chat):
+    r = _strike_rows().get(str(chat))
+    return r['until'] if r and r['until'] > time.time() else 0
+
+
+def strike_user(chat, reason, by='auto'):
+    """Strike 1 = peringatan, 2 = suspend 24 jam, 3 = BAN permanen. Return (level, pesan_admin)."""
+    chat = str(chat)
+    with social_lock:
+        rows = _strike_rows()
+        r = rows.get(chat, {'count': 0, 'last': 0, 'until': 0, 'reason': ''})
+        r['count'] += 1
+        r['last'] = int(time.time())
+        r['reason'] = reason
+        if r['count'] == 2:
+            r['until'] = int(time.time()) + 86400
+        rows[chat] = r
+        _strike_save(rows)
+    lvl = r['count']
+    if lvl >= 3:
+        with _banned_lock:
+            banned = set()
+            try:
+                banned = {ln.strip() for ln in open(F_BANNED, encoding='utf-8') if ln.strip()}
+            except FileNotFoundError:
+                pass
+            banned.add(chat)
+            _write_atomic(F_BANNED, "\n".join(sorted(banned)) + "\n")
+        _kick_sessions(chat)
+        txt = "⛔ <b>AKUN DIBLOKIR PERMANEN</b>\n\nAkunmu diblokir karena pelanggaran berulang (" + _esc(reason) + "). Hubungi admin bila ada kesalahan."
+    elif lvl == 2:
+        txt = "🚫 <b>AKUN DISUSPEND 24 JAM</b>\n\nPelanggaran ke-2 (" + _esc(reason) + "). Kamu tidak bisa order selama 24 jam. Pelanggaran ke-3 = blokir permanen."
+    else:
+        txt = "⚠️ <b>PERINGATAN</b>\n\nTerdeteksi pelanggaran (" + _esc(reason) + "). Pelanggaran ke-3 akan membuat akunmu diblokir permanen."
+    threading.Thread(target=send_message_to_telegram, args=(chat, txt), daemon=True).start()
+    audit('STRIKE', chat, 'level=' + str(lvl) + ' ' + reason + ' by=' + by)
+    return lvl
+
+
+def clear_strikes(chat):
+    chat = str(chat)
+    with social_lock:
+        rows = _strike_rows()
+        had = rows.pop(chat, None)
+        _strike_save(rows)
+    with _banned_lock:
+        try:
+            banned = {ln.strip() for ln in open(F_BANNED, encoding='utf-8') if ln.strip()}
+        except FileNotFoundError:
+            banned = set()
+        was = chat in banned
+        banned.discard(chat)
+        _write_atomic(F_BANNED, "\n".join(sorted(banned)) + ("\n" if banned else ""))
+    audit('UNBAN', chat, 'strike dihapus')
+    return bool(had) or was
+
+
+# ---------- hash bukti transfer & klaim perangkat ----------
+def _proof_dup(h, resi, chat):
+    with social_lock:
+        for ln in _read_lines_safe(F_PROOFHASH):
+            p = ln.split('|')
+            if len(p) >= 2 and p[0] == h and p[1] != resi:
+                return True
+        with open(F_PROOFHASH, 'a', encoding='utf-8') as f:
+            f.write(h + '|' + resi + '|' + chat + '|' + str(int(time.time())) + '\n')
+    return False
+
+
+def _device_claim(kind, dev, chat, lifetime=False):
+    """True = boleh. Satu perangkat hanya boleh dipakai satu akun untuk klaim (per hari, atau seumur hidup)."""
+    day = '*' if lifetime else datetime.now(WIB).strftime('%Y-%m-%d')
+    with social_lock:
+        for ln in _read_lines_safe(F_DEVCLAIM):
+            p = ln.split('|')
+            if len(p) >= 4 and p[0] == day and p[1] == kind and p[2] == dev:
+                return p[3] == chat
+        with open(F_DEVCLAIM, 'a', encoding='utf-8') as f:
+            f.write(day + '|' + kind + '|' + dev + '|' + chat + '\n')
+    return True
+
+
+# ---------- toggle pembayaran ----------
+def _pay_blocked(method):
+    c = cfg_get()
+    if method == 'QRIS' and c.get('qris_down'):
+        return 'QRIS'
+    if method == 'TRANSFER' and c.get('dana_down') and c.get('gopay_down'):
+        return 'DANA/GoPay'
+    return ''
+
+
+def pay_down_msg(nama):
+    return "⚠️ Mohon maaf, metode pembayaran " + nama + " sedang mengalami error / kendala teknis sementara. Silakan pilih metode pembayaran lain."
+
+
+# ---------- garansi ----------
+def _garansi_rows():
+    out = []
+    for ln in _read_lines_safe(F_GARANSI):
+        p = ln.split('|')
+        if len(p) >= 6 and p[0].isdigit():
+            out.append({'id': int(p[0]), 'resi': p[1], 'chat': p[2], 'ts': int(p[3]), 'status': p[4], 'alasan': _dec(p[5])})
+    return out
+
+
+@app.route('/api/garansi', methods=['GET', 'POST'])
+@_user_auth
+def api_garansi():
+    chat = g.session['chat']
+    if request.method == 'GET':
+        return jsonify({"status": "OK", "klaim": [r for r in _garansi_rows() if r['chat'] == chat][-20:]})
+    d = _get_json()
+    resi = str(d.get('resi', '')).strip().upper()
+    alasan = _clean_field(d.get('alasan', ''), 300)
+    if len(alasan) < 10:
+        return jsonify({"status": "ERROR", "message": "Jelaskan masalahnya minimal 10 karakter"}), 400
+    o = get_order_by_resi(resi)
+    if not o or o['chat_id'] != chat or o['status'] != 'BERHASIL':
+        return jsonify({"status": "ERROR", "message": "Pesanan tidak ditemukan / belum berhasil"}), 404
+    if time.time() - o.get('ts', 0) > 7 * 86400:
+        return jsonify({"status": "ERROR", "message": "Masa garansi 7 hari sudah lewat"}), 400
+    with social_lock:
+        rows = _garansi_rows()
+        if any(r['resi'] == resi for r in rows):
+            return jsonify({"status": "ERROR", "message": "Klaim untuk pesanan ini sudah diajukan"}), 400
+        gid = (max([r['id'] for r in rows]) + 1) if rows else 1
+        with open(F_GARANSI, 'a', encoding='utf-8') as f:
+            f.write(str(gid) + '|' + resi + '|' + chat + '|' + str(int(time.time())) + '|OPEN|' + _enc(alasan) + '\n')
+    chat_user_post(chat, "🛡️ KLAIM GARANSI #" + str(gid) + "\nResi: " + resi + "\nPaket: " + o['paket'] + "\nMasalah: " + alasan)
+    audit('GARANSI', chat, 'id=' + str(gid) + ' resi=' + resi)
+    return jsonify({"status": "OK", "id": gid, "message": "Klaim garansi #" + str(gid) + " diterima. Admin akan membalas lewat Chat."})
+
+
+# ---------- poin: transfer & konversi ----------
+@app.route('/api/poin/transfer', methods=['POST'])
+@_user_auth
+def api_poin_transfer():
+    if not _rate_ok('poin_tx', 10, 600):
+        return _auth_fail('RATE_LIMIT', 'Terlalu sering transfer. Coba lagi nanti.', 429)
+    d = _get_json()
+    me = g.session['chat']
+    to = str(d.get('to', '')).strip()
+    try:
+        amount = int(d.get('amount', 0))
+    except (TypeError, ValueError):
+        amount = 0
+    if not re.fullmatch(r'\d{8,15}', to) or to == me:
+        return jsonify({"status": "ERROR", "message": "ID tujuan tidak valid"}), 400
+    if amount < 5 or amount > 200:
+        return jsonify({"status": "ERROR", "message": "Transfer 5-200 poin"}), 400
+    if to not in _acc_load() or is_user_banned(to):
+        return jsonify({"status": "ERROR", "message": "Akun tujuan belum terdaftar di APK"}), 404
+    tact = _active_session(to)
+    if tact and hmac.compare_digest(tact['dev'], g.session['dev']):
+        audit('TUYUL?', me, 'transfer ke akun di perangkat sama -> ' + to)
+        return jsonify({"status": "ERROR", "message": "Transfer ke akun di perangkat yang sama tidak diizinkan"}), 403
+    today = datetime.now(WIB).strftime('%Y-%m-%d')
+    fee = max(1, amount // 10)
+    with points_lock:
+        used = sum(int(p[3]) for p in (ln.split('|') for ln in _read_lines_safe(F_POINTTX)) if len(p) >= 4 and p[0] == today and p[1] == me and p[3].isdigit())
+        if used + amount > 300:
+            return jsonify({"status": "ERROR", "message": "Batas transfer 300 poin per hari"}), 400
+        if read_points(me) < amount:
+            return jsonify({"status": "ERROR", "message": "Poin tidak cukup"}), 400
+        add_user_points(me, -amount, "Transfer ke " + to)
+        add_user_points(to, amount - fee, "Transfer dari " + me)
+        with open(F_POINTTX, 'a', encoding='utf-8') as f:
+            f.write(today + '|' + me + '|' + to + '|' + str(amount) + '\n')
+    audit('POIN_TRANSFER', me, to + ' ' + str(amount) + ' fee=' + str(fee))
+    threading.Thread(target=send_message_to_telegram, args=(to, "🪙 <b>KAMU MENERIMA POIN</b>\n\n+" + str(amount - fee) + " poin dari akun <code>***" + me[-4:] + "</code>."), daemon=True).start()
+    return jsonify({"status": "OK", "sent": amount, "received": amount - fee, "fee": fee, "poin": read_points(me)})
+
+
+@app.route('/api/poin/convert', methods=['POST'])
+@_user_auth
+def api_poin_convert():
+    me = g.session['chat']
+    try:
+        poin = int(_get_json().get('poin', 0))
+    except (TypeError, ValueError):
+        poin = 0
+    if poin < 5 or poin > 50:
+        return jsonify({"status": "ERROR", "message": "Konversi 5-50 poin"}), 400
+    with points_lock:
+        if read_points(me) < poin:
+            return jsonify({"status": "ERROR", "message": "Poin tidak cukup"}), 400
+        add_user_points(me, -poin, "Konversi poin ke voucher")
+    kode = 'KONV' + secrets.token_hex(3).upper()
+    save_user_voucher(me, kode, poin * 1000)
+    audit('POIN_CONVERT', me, str(poin) + ' -> ' + kode)
+    return jsonify({"status": "OK", "kode": kode, "nilai": poin * 1000, "poin": read_points(me),
+                    "message": "Voucher " + kode + " senilai Rp " + _rp(poin * 1000) + " aktif otomatis di akunmu."})
+
+
+# ---------- status notifikasi (dibaca/belum) ----------
+def _inbox_read_ts(chat):
+    for ln in _read_lines_safe(F_INBOX_READ):
+        p = ln.split('|')
+        if len(p) >= 2 and p[0] == chat and p[1].isdigit():
+            return int(p[1])
+    return 0
+
+
+@app.route('/api/notif/mark-read', methods=['POST'])
+@_user_auth
+def api_notif_mark_read():
+    d = _get_json()
+    chat = g.session['chat']
+    typ = str(d.get('type', '')).strip()
+    if typ == 'order':
+        resi = str(d.get('resi', '')).strip().upper()
+        order = get_order_by_resi(resi)
+        if not order or order['chat_id'] != chat:
+            return jsonify({"status": "ERROR", "message": "Resi tidak ditemukan"}), 404
+        with orders_lock:
+            if resi not in _read_seen_resi(chat):
+                with open(F_ORDER_SEEN, 'a', encoding='utf-8') as f:
+                    f.write(chat + '|' + resi + '|' + str(int(time.time())) + '\n')
+        return jsonify({"status": "OK"})
+    if typ == 'inbox':
+        try:
+            upto = int(d.get('upto', 0))
+        except (TypeError, ValueError):
+            upto = 0
+        with social_lock:
+            lines = [ln for ln in _read_lines_safe(F_INBOX_READ) if not ln.startswith(chat + '|')]
+            lines.append(chat + '|' + str(max(upto, _inbox_read_ts(chat))))
+            _write_atomic(F_INBOX_READ, '\n'.join(lines) + '\n')
+        return jsonify({"status": "OK"})
+    return jsonify({"status": "ERROR", "message": "type harus order/inbox"}), 400
+
+
+@app.route('/api/notif/state', methods=['GET'])
+@_user_auth
+def api_notif_state():
+    chat = g.session['chat']
+    return jsonify({"status": "OK", "inbox_read_ts": _inbox_read_ts(chat), "seen_resi": sorted(_read_seen_resi(chat))})
+
+
+# ---------- versi build (paksa refresh setelah deploy) ----------
+_build_cache = {'sig': None, 'v': ''}
+
+
+def _build_version():
+    fp = os.path.join(_BASE_DIR, 'apkstore.html')
+    try:
+        st = os.stat(fp)
+        sig = (st.st_mtime_ns, st.st_size)
+        if sig != _build_cache['sig']:
+            with open(fp, 'rb') as f:
+                _build_cache['v'] = hashlib.sha1(f.read()).hexdigest()[:10]
+            _build_cache['sig'] = sig
+        return _build_cache['v']
+    except FileNotFoundError:
+        return ''
+
+
+# ---------- paket baru ----------
+def _paket_new_map():
+    now = time.time()
+    out = {}
+    for ln in _read_lines_safe(F_PAKETMETA):
+        p = ln.split('|')
+        if len(p) >= 2 and p[1].isdigit() and now - int(p[1]) < 48 * 3600:
+            out[p[0]] = int(p[1])
+    return out
+
+
+def _bc_all_inbox(title, body, tele_text=None):
+    def run():
+        for uid in list(_read_user_ids()):
+            try:
+                _api_write_inbox(uid, 'bc', title, body)
+                if tele_text:
+                    send_message_to_telegram(uid, tele_text)
+                    time.sleep(0.05)
+            except Exception as e:
+                print('[API] broadcast inbox gagal: ' + str(e))
+    threading.Thread(target=run, daemon=True).start()
+
+
+def announce_new_paket(kode, nama, kategori, harga, poin, stok):
+    try:
+        with social_lock:
+            with open(F_PAKETMETA, 'a', encoding='utf-8') as f:
+                f.write(kode + '|' + str(int(time.time())) + '\n')
+        cfg_set('announcement', '🆕 PAKET BARU: ' + nama + ' - Rp ' + _rp(harga))
+        tele = ("🆕 <b>PAKET BARU!</b> 🆕\n\n📦 " + _esc(nama) + "\n📁 Kategori: " + _esc(kategori) + "\n💰 Rp " + _rp(harga) +
+                "\n🪙 " + str(poin) + " Poin\n📊 Stok: " + str(stok) + "\n\n⚡ Buruan checkout sebelum kehabisan!\n🛒 @Pakel_Mlbb_Store_bot")
+        _bc_all_inbox('🆕 PAKET BARU', nama + ' • Rp ' + _rp(harga) + ' • ' + str(poin) + ' Poin • stok ' + str(stok), tele)
+        audit('PAKET_BARU', '', kode + ' ' + nama)
+    except Exception as e:
+        print('[API] announce_new_paket gagal: ' + str(e))
+
+
+def _flash_announce(kind, diskon=0, jam=0):
+    if kind == 'start':
+        cfg_set('announcement', '⚡ FLASH SALE ' + str(diskon) + '% selama ' + str(jam) + ' jam! Buruan checkout!')
+        _bc_all_inbox('⚡ FLASH SALE ' + str(diskon) + '%', 'Diskon ' + str(diskon) + '% semua paket selama ' + str(jam) + ' jam!',
+                      "⚡ <b>FLASH SALE " + str(diskon) + "%!</b>\n\nDiskon " + str(diskon) + "% semua paket selama " + str(jam) + " jam. Buruan!")
+    else:
+        cfg_set('announcement', '')
+        _bc_all_inbox('⏰ Flash Sale berakhir', 'Harga kembali normal. Tunggu promo berikutnya!',
+                      "⏰ <b>FLASH SALE BERAKHIR</b>\n\nHarga kembali normal. Tunggu promo berikutnya ya!")
+    audit('FLASH_' + kind.upper(), '', str(diskon) + '% ' + str(jam) + 'j')
+
+
+_zero_since = {}
+_flash_was = [False]
+
+
+def _watchers_loop():
+    time.sleep(20)
+    while True:
+        try:
+            fd, sisa = read_flashsale()
+            if fd > 0:
+                _flash_was[0] = True
+            elif _flash_was[0]:
+                _flash_was[0] = False
+                try:
+                    os.remove(F_FLASHSALE)
+                except FileNotFoundError:
+                    pass
+                _flash_announce('stop')
+            if cfg_get().get('autopilot_restock'):
+                stocks = read_stocks()
+                allp = get_all_paket_combined_api()
+                now = time.time()
+                for k, v in stocks.items():
+                    if k not in allp:
+                        continue
+                    if v <= 0:
+                        t0 = _zero_since.setdefault(k, now)
+                        if now - t0 >= 1800:
+                            new = suggest_stok(allp[k]['harga'])
+                            old = _set_stock(k, new)
+                            _write_restock_log_api(k, old, new, 'autopilot')
+                            _zero_since.pop(k, None)
+                            _bc_all_inbox('🔥 RESTOCK', allp[k]['nama'] + ' tersedia lagi (stok ' + str(new) + ')')
+                            audit('AUTOPILOT_RESTOCK', '', k + ' -> ' + str(new))
+                    else:
+                        _zero_since.pop(k, None)
+        except Exception as e:
+            print('[API] watcher error: ' + str(e))
+        time.sleep(30)
+
+
+def _run_cmd_x(cmd):
+    out = _run_cmd(cmd)
+    if out is not None:
+        return out
+    parts = cmd.strip().split(None, 2)
+    head = parts[0].lower().lstrip('/') if parts else ''
+    a1 = parts[1] if len(parts) > 1 else ''
+    rest = parts[2] if len(parts) > 2 else ''
+    O = []
+    if head == 'strike':
+        if not re.fullmatch(r'\d{8,15}', a1) or not rest:
+            O.append(('err', 'Format: /strike USERID ALASAN'))
+        else:
+            O.append(('ok', 'Strike ke-' + str(strike_user(a1, rest, 'admin')) + ' untuk ' + a1 + ' (1=peringatan, 2=suspend 24j, 3=ban)'))
+    elif head == 'unban':
+        O.append(('ok' if re.fullmatch(r'\d{8,15}', a1) and clear_strikes(a1) else 'err', 'Strike/ban ' + a1 + ' dihapus' if a1 else 'Format: /unban USERID'))
+    elif head == 'strikes':
+        for k, v in list(_strike_rows().items())[-15:]:
+            O.append(('out', '  ' + k + '  strike=' + str(v['count']) + '  ' + v['reason']))
+        if not O:
+            O.append(('out', 'Belum ada strike.'))
+    elif head == 'garansi':
+        if a1 == 'selesai' and rest.isdigit():
+            lines = _read_lines_safe(F_GARANSI)
+            new, hit = [], False
+            for ln in lines:
+                p = ln.split('|')
+                if len(p) >= 6 and p[0] == rest:
+                    p[4] = 'DONE'
+                    hit = True
+                new.append('|'.join(p))
+            if hit:
+                _write_atomic(F_GARANSI, '\n'.join(new) + '\n')
+            O.append(('ok' if hit else 'err', 'Klaim #' + rest + (' selesai' if hit else ' tidak ditemukan')))
+        else:
+            op = [r for r in _garansi_rows() if r['status'] == 'OPEN']
+            O.append(('info', 'KLAIM GARANSI TERBUKA: ' + str(len(op))))
+            for r in op[:15]:
+                O.append(('out', '  #' + str(r['id']) + ' ' + r['resi'] + ' ' + r['chat'] + '  ' + r['alasan'][:60]))
+    elif head == 'omzet':
+        now = datetime.now(WIB)
+        tot = {'hari': 0, 'minggu': 0, 'bulan': 0}
+        for ln in _read_lines_safe(F_ORDERS):
+            p = ln.split('|')
+            if len(p) >= 10 and p[7].strip() == 'BERHASIL' and p[9] != 'POIN':
+                try:
+                    d = datetime.strptime(p[1], '%d-%m-%Y').replace(tzinfo=WIB)
+                    nilai = int(''.join(ch for ch in p[5] if ch.isdigit()) or 0)
+                except ValueError:
+                    continue
+                age = (now - d).days
+                if p[1] == now.strftime('%d-%m-%Y'):
+                    tot['hari'] += nilai
+                if age < 7:
+                    tot['minggu'] += nilai
+                if age < 30:
+                    tot['bulan'] += nilai
+        O += [('out', 'Hari ini    : Rp ' + _rp(tot['hari'])), ('out', '7 hari      : Rp ' + _rp(tot['minggu'])), ('out', '30 hari     : Rp ' + _rp(tot['bulan']))]
+    elif head in ('setdana', 'setgopay', 'setwa', 'setqris'):
+        key = {'setdana': 'dana', 'setgopay': 'gopay', 'setwa': 'admin_wa', 'setqris': 'qris_url'}[head]
+        ok, val = cfg_set(key, ' '.join(parts[1:]))
+        O.append(('ok' if ok else 'err', (key + ' = ' + str(val)) if ok else val))
+    elif head == 'pay':
+        if a1.lower() not in ('dana', 'gopay', 'qris') or rest.lower() not in ('on', 'off'):
+            O.append(('err', 'Format: /pay dana|gopay|qris on|off   (on = gangguan/terkunci)'))
+        else:
+            ok, val = cfg_set(a1.lower() + '_down', rest)
+            O.append(('ok', a1.upper() + (' DIKUNCI (user melihat pesan error)' if val else ' normal kembali')))
+    elif head == 'autopilot':
+        ok, val = cfg_set('autopilot_restock', a1 or 'on')
+        O.append(('ok', 'Autopilot restock: ' + ('ON' if val else 'OFF')))
+    else:
+        return None
+    return O
 
 
 if __name__ == '__main__':
