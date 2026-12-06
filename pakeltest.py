@@ -11,7 +11,6 @@ import os
 import urllib.parse
 import hashlib
 import shutil
-import tempfile
 from datetime import datetime, timezone, timedelta
 
 # ==== TAMBAHAN UNTUK APK API ====
@@ -196,71 +195,10 @@ def _rp(n):
         return str(n)
 
 
-
-
-@contextlib.contextmanager
-def safe_write_file(path, mode="w", encoding="utf-8"):
-    """Atomic file writer. Supports text/binary write and append modes.
-
-    Data is written to a temporary file in the destination directory, flushed and
-    fsynced, then committed with os.replace(). Append mode copies the old content
-    into the temporary file before appending, so readers never observe partial data.
-    """
-    if mode not in ("w", "a", "wb", "ab"):
-        raise ValueError("safe_write_file hanya mendukung mode w/a/wb/ab")
-    path = os.fspath(path)
-    directory = os.path.dirname(os.path.abspath(path)) or "."
-    os.makedirs(directory, exist_ok=True)
-    binary = "b" in mode
-    fd, tmp_path = tempfile.mkstemp(prefix=".pakel-write-", suffix=".tmp", dir=directory)
-    file_obj = None
-    try:
-        if mode.startswith("a") and os.path.exists(path):
-            with open(path, "rb") as old_file, os.fdopen(fd, "wb") as tmp_file:
-                shutil.copyfileobj(old_file, tmp_file)
-                tmp_file.flush()
-                os.fsync(tmp_file.fileno())
-            fd = None
-            fd = os.open(tmp_path, os.O_WRONLY | os.O_APPEND)
-        kwargs = {} if binary else {"encoding": encoding}
-        file_mode = "ab" if binary and mode.startswith("a") else (
-            "wb" if binary else ("a" if mode.startswith("a") else "w")
-        )
-        file_obj = os.fdopen(fd, file_mode, **kwargs)
-        fd = None
-        yield file_obj
-        file_obj.flush()
-        try:
-            os.fsync(file_obj.fileno())
-        except OSError:
-            pass
-        file_obj.close()
-        file_obj = None
-        os.replace(tmp_path, path)
-    except Exception:
-        if file_obj is not None:
-            try:
-                file_obj.close()
-            except Exception:
-                pass
-        raise
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        try:
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
-        except OSError:
-            pass
-
-
 def _write_lines_atomic(path, lines):
     """Tulis ulang file secara atomik (tmp + os.replace)."""
     tmp = path + ".tmp." + str(threading.get_ident())
-    with safe_write_file(tmp, "w", encoding="utf-8") as f:
+    with open(tmp, "w", encoding="utf-8") as f:
         f.writelines(lines)
         f.flush()
         try:
@@ -323,7 +261,7 @@ MASTER_PAKET = {
 
 def log_error(context, e):
     try:
-        with safe_write_file(F_ERRORLOG, "a", encoding="utf-8") as f:
+        with open(F_ERRORLOG, "a", encoding="utf-8") as f:
             f.write(f"{datetime.now(WIB).strftime('%d-%m-%Y %H:%M:%S')} | {context} | {e}\n")
     except Exception:
         pass
@@ -340,7 +278,7 @@ def ban_user(chat_id):
     try:
         if is_banned(chat_id):
             return
-        with safe_write_file(F_BANNED, "a", encoding="utf-8") as f:
+        with open(F_BANNED, "a", encoding="utf-8") as f:
             f.write(f"{chat_id}\n")
     except Exception as e:
         log_error("ban_user", e)
@@ -349,7 +287,7 @@ def unban_user(chat_id):
     try:
         with open(F_BANNED, "r", encoding="utf-8") as f:
             rows = [line.strip() for line in f if line.strip() and line.strip() != str(chat_id)]
-        with safe_write_file(F_BANNED, "w", encoding="utf-8") as f:
+        with open(F_BANNED, "w", encoding="utf-8") as f:
             f.write("\n".join(rows) + ("\n" if rows else ""))
     except FileNotFoundError:
         pass
@@ -414,7 +352,7 @@ def set_user_last_tier(chat_id, tier_label):
                             rows.append(line.strip() + "\n")
         if not updated:
             rows.append(f"{chat_id_str}|{tier_label}\n")
-        with safe_write_file(F_LASTTIER, "w", encoding="utf-8") as f:
+        with open(F_LASTTIER, "w", encoding="utf-8") as f:
             f.writelines(rows)
     except Exception as e:
         log_error("set_user_last_tier", e)
@@ -526,7 +464,7 @@ def cleanup_old_logs():
                     else:
                         new_lines.append(line)
                 if len(new_lines) < len(lines):
-                    with safe_write_file(F_POINTLOG, "w", encoding="utf-8") as f:
+                    with open(F_POINTLOG, "w", encoding="utf-8") as f:
                         f.writelines(new_lines)
             except Exception as _e:
                 log_error("ignored", _e)
@@ -558,7 +496,7 @@ def get_active_flashsale():
 def set_flashsale(diskon, durasi_jam):
     try:
         expired_ts = int(time.time()) + (durasi_jam * 3600)
-        with safe_write_file(F_FLASHSALE, "w", encoding="utf-8") as f:
+        with open(F_FLASHSALE, "w", encoding="utf-8") as f:
             f.write(f"{diskon}|{expired_ts}")
     except Exception as e:
         log_error("set_flashsale", e)
@@ -689,7 +627,7 @@ def notify_admin_order_will_expire():
 
         # Simpan log
         if new_reminded:
-            with safe_write_file(reminded_file, "a", encoding="utf-8") as f:
+            with open(reminded_file, "a", encoding="utf-8") as f:
                 for r in new_reminded:
                     f.write(f"{r}\n")
 
@@ -699,7 +637,7 @@ def notify_admin_order_will_expire():
                 with open(reminded_file, "r", encoding="utf-8") as f:
                     lines = [ln.strip() for ln in f if ln.strip()]
                 if len(lines) > 500:
-                    with safe_write_file(reminded_file, "w", encoding="utf-8") as f:
+                    with open(reminded_file, "w", encoding="utf-8") as f:
                         f.write("\n".join(lines[-500:]) + "\n")
         except Exception as _e:
             log_error("ignored", _e)
@@ -783,7 +721,7 @@ def remind_expiring_user_vouchers():
 
         # Simpan log remind
         if new_reminded:
-            with safe_write_file(reminded_file, "a", encoding="utf-8") as f:
+            with open(reminded_file, "a", encoding="utf-8") as f:
                 for k in new_reminded:
                     f.write(f"{k}\n")
     except Exception as e:
@@ -853,12 +791,12 @@ def save_proof_to_folder(chat_id_buyer, resi_code, file_id, user_caption=""):
         file_info = bot.get_file(file_id)
         downloaded = bot.download_file(file_info.file_path)
 
-        with safe_write_file(fname, "wb") as f:
+        with open(fname, "wb") as f:
             f.write(downloaded)
 
         # Simpan juga metadata ke file .txt
         meta_fname = f"{FOLDER_PROOFS}/{safe_resi}_{chat_id_buyer}.txt"
-        with safe_write_file(meta_fname, "w", encoding="utf-8") as f:
+        with open(meta_fname, "w", encoding="utf-8") as f:
             f.write(f"Resi: {resi_code}\n")
             f.write(f"Chat ID: {chat_id_buyer}\n")
             f.write(f"Caption: {user_caption}\n")
@@ -957,7 +895,7 @@ def ai_cs_reply(chat_id, user_message, user_name="Kak"):
 
 def mark_proof_used(proof_unique_id):
     try:
-        with safe_write_file(F_USED_PROOFS, "a", encoding="utf-8") as f:
+        with open(F_USED_PROOFS, "a", encoding="utf-8") as f:
             f.write(f"{proof_unique_id}\n")
     except Exception as e:
         log_error("mark_proof_used", e)
@@ -970,7 +908,7 @@ def mark_proof_used(proof_unique_id):
 def log_suspicious(chat_id, username, tipe, detail):
     try:
         now_str = datetime.now(WIB).strftime('%d-%m-%Y %H:%M:%S')
-        with safe_write_file(F_SUSPICIOUS, "a", encoding="utf-8") as f:
+        with open(F_SUSPICIOUS, "a", encoding="utf-8") as f:
             f.write(f"{now_str} | {chat_id} | @{username or '-'} | {tipe} | {detail}\n")
     except Exception as _e:
         log_error("ignored", _e)
@@ -987,7 +925,7 @@ def log_suspicious(chat_id, username, tipe, detail):
                             pass
         cid = str(chat_id)
         counters[cid] = counters.get(cid, 0) + 1
-        with safe_write_file(F_SUSPICIOUS_COUNT, "w", encoding="utf-8") as f:
+        with open(F_SUSPICIOUS_COUNT, "w", encoding="utf-8") as f:
             for k, v in counters.items():
                 f.write(f"{k}|{v}\n")
         if counters[cid] >= MAX_SUSPICIOUS_BEFORE_BAN:
@@ -1022,7 +960,7 @@ def reset_suspicious(chat_id):
                         except ValueError:
                             pass
         counters.pop(str(chat_id), None)
-        with safe_write_file(F_SUSPICIOUS_COUNT, "w", encoding="utf-8") as f:
+        with open(F_SUSPICIOUS_COUNT, "w", encoding="utf-8") as f:
             for k, v in counters.items():
                 f.write(f"{k}|{v}\n")
     except Exception as e:
@@ -1043,7 +981,7 @@ def compute_checksum(filepath):
         if not os.path.exists(filepath):
             return ""
         with open(filepath, "rb") as f:
-            return hashlib.sha256(f.read()).hexdigest()
+            return hashlib.sha256(f.read()).hexdigest()[:16]
     except Exception:
         return ""
 
@@ -1051,7 +989,7 @@ def compute_checksum(filepath):
 def verify_checksums():
     critical_files = [F_ORDERS, F_POINTS, F_VOUCHERS, F_STOCKS]
     try:
-        with safe_write_file(F_CHECKSUM, "w", encoding="utf-8") as f:
+        with open(F_CHECKSUM, "w", encoding="utf-8") as f:
             for cf in critical_files:
                 f.write(f"{cf}|{compute_checksum(cf)}\n")
     except Exception as e:
@@ -1113,7 +1051,7 @@ def init_stock_if_empty():
     if os.path.exists(F_STOCKS):
         return
     try:
-        with safe_write_file(F_STOCKS, "w", encoding="utf-8") as f:
+        with open(F_STOCKS, "w", encoding="utf-8") as f:
             for code in MASTER_PAKET.keys():
                 harga = MASTER_PAKET[code][1]
                 if harga < 100000:
@@ -1189,7 +1127,7 @@ def _atomic_add_custom_paket(kode, data):
                 _dk = p["deskripsi"].replace("\n", " ").replace("\r", " ").replace("|", "/")
                 rows.append(k + "|" + _nm + "|" + str(p["harga"]) + "|" + str(p["poin"]) + "|" + _dk + "|" + p["kategori"] + "|" + str(p["stok"]))
             tmp = F_CUSTOM_PAKET + ".tmp"
-            with safe_write_file(tmp, "w", encoding="utf-8") as f:
+            with open(tmp, "w", encoding="utf-8") as f:
                 f.write("\n".join(rows) + ("\n" if rows else ""))
             os.replace(tmp, F_CUSTOM_PAKET)
             return True, "ok"
@@ -1217,7 +1155,7 @@ def _atomic_set_stock(kode, stok_baru):
         stocks[kode] = max(0, int(stok_baru))
         try:
             tmp = F_STOCKS + ".tmp"
-            with safe_write_file(tmp, "w", encoding="utf-8") as f:
+            with open(tmp, "w", encoding="utf-8") as f:
                 now_ts = int(time.time())
                 for code, stok in stocks.items():
                     f.write(code + "|" + str(stok) + "|" + str(now_ts) + "\n")
@@ -1246,7 +1184,7 @@ def _read_all_stocks():
 def _write_all_stocks(stocks):
     try:
         tmp = F_STOCKS + ".tmp"
-        with safe_write_file(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             now_ts = int(time.time())
             for code, stok in stocks.items():
                 f.write(f"{code}|{stok}|{now_ts}\n")
@@ -1389,7 +1327,7 @@ def can_spin_now(chat_id):
 
 def save_spin(chat_id, device='-'):
     try:
-        with safe_write_file(F_SPINLOG, "a", encoding="utf-8") as f:
+        with open(F_SPINLOG, "a", encoding="utf-8") as f:
             f.write(f"{chat_id}|{int(time.time())}|{device}\n")
     except Exception as e:
         log_error("save_spin", e)
@@ -1431,7 +1369,7 @@ def _read_all_vouchers():
 def _write_all_vouchers(vouchers):
     try:
         tmp = F_VOUCHERS + ".tmp"
-        with safe_write_file(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             for kode, data in vouchers.items():
                 f.write(f"{kode}|{data['diskon']}|{data['max']}|{data['terpakai']}|{data['expired']}\n")
         os.replace(tmp, F_VOUCHERS)
@@ -1517,7 +1455,7 @@ def save_user_voucher(chat_id, kode, diskon):
                     return
         # FIX v11: Simpan voucher baru (JANGAN hapus voucher lama)
         rows.append(f"{chat_id}|VOUCHER_{kode_up}|{diskon}|{int(time.time())}")
-        with safe_write_file(F_USER_VOUCHER, "w", encoding="utf-8") as f:
+        with open(F_USER_VOUCHER, "w", encoding="utf-8") as f:
             f.write("\n".join(rows) + "\n")
     except Exception as e:
         log_error("save_user_voucher", e)
@@ -1554,7 +1492,7 @@ def consume_user_voucher(chat_id):
                 consumed = True
                 continue
             new_rows.append(ln)
-        with safe_write_file(F_USER_VOUCHER, "w", encoding="utf-8") as f:
+        with open(F_USER_VOUCHER, "w", encoding="utf-8") as f:
             f.write("\n".join(new_rows) + ("\n" if new_rows else ""))
     except Exception as e:
         log_error("consume_user_voucher", e)
@@ -1590,7 +1528,7 @@ def consume_user_lucky_diskon(chat_id):
                 consumed = True
                 continue
             new_rows.append(ln)
-        with safe_write_file(F_USER_VOUCHER, "w", encoding="utf-8") as f:
+        with open(F_USER_VOUCHER, "w", encoding="utf-8") as f:
             f.write("\n".join(new_rows) + ("\n" if new_rows else ""))
     except Exception as e:
         log_error("consume_user_lucky_diskon", e)
@@ -1611,7 +1549,7 @@ def save_user(chat_id):
         except FileNotFoundError:
             pass
         if chat_id_str not in users:
-            with safe_write_file(F_USERS, "a", encoding="utf-8") as f:
+            with open(F_USERS, "a", encoding="utf-8") as f:
                 f.write(chat_id_str + "\n")
             # FIX v13: Notif user baru join (di thread biar ga blocking)
             try:
@@ -1632,7 +1570,7 @@ def save_user(chat_id):
                         if len(p) == 2:
                             last_seen[p[0]] = p[1]
             last_seen[chat_id_str] = str(int(time.time()))
-            with safe_write_file(F_LASTSEEN, "w", encoding="utf-8") as f:
+            with open(F_LASTSEEN, "w", encoding="utf-8") as f:
                 for uid, ts in last_seen.items():
                     f.write(f"{uid}|{ts}\n")
         except Exception as _e:
@@ -1673,7 +1611,7 @@ def set_user_coupon_status(chat_id, status_baru):
             rows.append(f"{chat_id_str}|{status_baru}\n")
         # FIX v11: Atomic write (anti reset promo)
         tmp = F_COUPONS + ".tmp"
-        with safe_write_file(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             f.writelines(rows)
         if os.path.exists(F_COUPONS):
             os.remove(F_COUPONS)
@@ -1695,7 +1633,7 @@ def get_user_points(chat_id):
 def _write_point_log(chat_id, delta, alasan):
     try:
         now = datetime.now(WIB).strftime('%d-%m-%Y %H:%M:%S')
-        with safe_write_file(F_POINTLOG, "a", encoding="utf-8") as f:
+        with open(F_POINTLOG, "a", encoding="utf-8") as f:
             f.write(f"{chat_id}|{now}|{delta}|{alasan}\n")
     except Exception as e:
         log_error("_write_point_log", e)
@@ -1721,11 +1659,11 @@ def set_user_points(chat_id, poin_baru, alasan="Edit manual admin"):
                 pass
             if not updated:
                 rows.append(f"{chat_id_str}|{int(poin_baru)}\n")
-            with safe_write_file(F_POINTS, "w", encoding="utf-8") as f:
+            with open(F_POINTS, "w", encoding="utf-8") as f:
                 f.writelines(rows)
             try:
                 now = datetime.now(WIB).strftime('%d-%m-%Y %H:%M:%S')
-                with safe_write_file(F_POINTLOG, "a", encoding="utf-8") as f:
+                with open(F_POINTLOG, "a", encoding="utf-8") as f:
                     f.write(f"{chat_id}|{now}|SET={poin_baru}|{alasan}\n")
             except Exception as _e:
                 log_error("ignored", _e)
@@ -1757,7 +1695,7 @@ def add_user_points(chat_id, amount, alasan="Bonus/Penambahan"):
                 pass
             if not updated:
                 rows.append(f"{chat_id_str}|{new_total}\n")
-            with safe_write_file(F_POINTS, "w", encoding="utf-8") as f:
+            with open(F_POINTS, "w", encoding="utf-8") as f:
                 f.writelines(rows)
             _write_point_log(chat_id, f"+{amount}", alasan)
         except Exception as e:
@@ -1780,7 +1718,7 @@ def reduce_user_points(chat_id, amount, alasan="Penukaran/Pengurangan"):
                     rows.append(f"{c_id}|{pts}\n")
     except FileNotFoundError:
         pass
-    with safe_write_file(F_POINTS, "w", encoding="utf-8") as f:
+    with open(F_POINTS, "w", encoding="utf-8") as f:
         f.writelines(rows)
     _write_point_log(chat_id, f"-{amount}", alasan)
 
@@ -1788,7 +1726,7 @@ def save_user_review(chat_id, rating, text_review, resi=''):
     try:
         now = datetime.now(WIB).strftime('%d-%m-%Y %H:%M:%S')
         review_line = f"{chat_id}|{now}|{rating}|{text_review.replace('|', '-')}|{str(resi).replace('|', '-')}\n"
-        with safe_write_file(F_REVIEWS, "a", encoding="utf-8") as f:
+        with open(F_REVIEWS, "a", encoding="utf-8") as f:
             f.write(review_line)
     except Exception as e:
         log_error("save_user_review", e)
@@ -1816,7 +1754,7 @@ def save_order(chat_id, paket_nama, harga, resi, payment_method="TRANSFER", poin
         order_line = (f"{chat_id}|{tanggal_str}|{hari_str}|{jam_str}|{paket_nama}|{harga}|"
                       f"{resi}|PENDING|{timestamp_epoch}|{payment_method}|{point_cost}|{admin_msg_id}\n")
         with orders_lock:
-            with safe_write_file(F_ORDERS, "a", encoding="utf-8") as f:
+            with open(F_ORDERS, "a", encoding="utf-8") as f:
                 f.write(order_line)
     except Exception as e:
         log_error("save_order", e)
@@ -1956,7 +1894,7 @@ def _archive_old_orders_unlocked():
             else:
                 keep_rows.append(line)
         if archive_rows:
-            with safe_write_file(F_ARCHIVE, "a", encoding="utf-8") as f:
+            with open(F_ARCHIVE, "a", encoding="utf-8") as f:
                 f.writelines(archive_rows)
             _write_lines_atomic(F_ORDERS, keep_rows)
     except Exception as e:
@@ -1987,7 +1925,7 @@ def register_referral(referrer_id, referred_id):
         pass
     try:
         now = int(datetime.now(WIB).timestamp())
-        with safe_write_file(F_REFERRALS, "a", encoding="utf-8") as f:
+        with open(F_REFERRALS, "a", encoding="utf-8") as f:
             f.write(f"{referrer_id}|{referred_id}|{now}|BELUM_BONUS\n")
         return True
     except Exception as e:
@@ -2016,7 +1954,7 @@ def _apply_referral_bonus_if_eligible_helper(new_buyer_chat_id):
                         rows.append(f"{referrer_id}|{referred_id}|{ts}|{status}\n")
             if changed:
                 tmp = F_REFERRALS + ".tmp"
-                with safe_write_file(tmp, "w", encoding="utf-8") as f:
+                with open(tmp, "w", encoding="utf-8") as f:
                     f.writelines(rows)
                 os.replace(tmp, F_REFERRALS)
             if referrer_to_bonus:
@@ -2156,7 +2094,7 @@ def _write_testimoni_grup(text, nama=None, paket=None, harga=None, ts=None):
             except FileNotFoundError:
                 pass
             line = key + str(paket).replace("|", "/") + "|" + str(harga).replace("|", "/") + "\n"
-            with safe_write_file(F_TESTIMONI_GRUP, "a", encoding="utf-8") as f:
+            with open(F_TESTIMONI_GRUP, "a", encoding="utf-8") as f:
                 f.write(line)
             try:
                 with open(F_TESTIMONI_GRUP, "r", encoding="utf-8") as f:
@@ -2181,7 +2119,7 @@ def post_testimoni_queued(text):
     enc = text.replace("\\", "\\\\").replace("\n", "\\n").replace("|", "\\p")
     try:
         with _safe_lock("pending_testi"):
-            with safe_write_file(F_PENDING_TESTI, "a", encoding="utf-8") as f:
+            with open(F_PENDING_TESTI, "a", encoding="utf-8") as f:
                 f.write("|".join([eid, str(ts), str(nama), str(paket).replace("|", "/"), str(harga).replace("|", "/"), enc]) + "\n")
     except Exception as e:
         log_error("pending_testi_write", e)
@@ -2337,8 +2275,7 @@ def payment_reminder_loop():
                                     "sebelum pesanan otomatis expired ya! 🙏",
                                     parse_mode="HTML"
                                 )
-                                with safe_write_file(marker_file, "w", encoding="utf-8"):
-                                    pass
+                                open(marker_file, "w", encoding="utf-8").close()
                             except Exception as e:
                                 log_error("payment_reminder_send", e)
         except Exception as e:
@@ -2859,8 +2796,7 @@ def cmd_reset_orders(message):
         bot.reply_to(message, "⚠️ Perintah khusus admin utama!")
         return
     try:
-        with safe_write_file(F_ORDERS, "w", encoding="utf-8"):
-            pass
+        open(F_ORDERS, "w", encoding="utf-8").close()
         bot.reply_to(message, "✅ Berhasil dikosongkan.")
     except Exception as e:
         bot.reply_to(message, f"Gagal: {e}")
@@ -4047,13 +3983,13 @@ def _spam_guard(chat_id):
                                 except ValueError:
                                     pass
                 existing[cid] = int(now + _BLOCK_DURATION)
-                with safe_write_file(F_BLOCKED, "w", encoding="utf-8") as f:
+                with open(F_BLOCKED, "w", encoding="utf-8") as f:
                     for k, v in existing.items():
                         f.write(k + "|" + str(v) + "\n")
         except Exception as e:
             log_error("_spam_guard_block", e)
         try:
-            with safe_write_file(F_SPAM_LOG, "a", encoding="utf-8") as f:
+            with open(F_SPAM_LOG, "a", encoding="utf-8") as f:
                 now_str = datetime.now(WIB).strftime('%d-%m-%Y %H:%M:%S')
                 f.write(now_str + " | " + cid + " | " + str(len(arr)) + " msgs in " + str(_SPAM_WINDOW) + "s\n")
         except Exception as _e:
@@ -4106,7 +4042,7 @@ def _cleanup_blocked():
                                 kept.append(ln.strip() + "\n")
                         except ValueError:
                             pass
-            with safe_write_file(F_BLOCKED, "w", encoding="utf-8") as f:
+            with open(F_BLOCKED, "w", encoding="utf-8") as f:
                 f.writelines(kept)
     except Exception as e:
         log_error("_cleanup_blocked", e)
@@ -4153,14 +4089,14 @@ def _write_inbox(chat_id, tipe, title, body):
             if len(title_clean) > 80: title_clean = title_clean[:77] + "..."
             if len(body_clean) > 300: body_clean = body_clean[:297] + "..."
             line = str(chat_id) + "|" + str(tipe) + "|" + title_clean + "|" + body_clean + "|" + str(int(time.time())) + "\n"
-            with safe_write_file(F_INBOX, "a", encoding="utf-8") as f:
+            with open(F_INBOX, "a", encoding="utf-8") as f:
                 f.write(line)
             try:
                 if os.path.getsize(F_INBOX) > 500000:
                     with open(F_INBOX, "r", encoding="utf-8") as f:
                         all_lines = f.readlines()
                     if len(all_lines) > 5000:
-                        with safe_write_file(F_INBOX, "w", encoding="utf-8") as f:
+                        with open(F_INBOX, "w", encoding="utf-8") as f:
                             f.writelines(all_lines[-3000:])
             except Exception as _e:
                 log_error("ignored", _e)
@@ -4196,7 +4132,7 @@ def _write_testimoni_real(chat_id, paket, harga, metode):
             masked = mask_username(raw)
             ts = int(time.time())
             line = chat_id + "|" + masked + "|" + paket + "|" + harga + "|" + str(ts) + "|" + metode + "\n"
-            with safe_write_file(F_TESTIMONI, "a", encoding="utf-8") as f:
+            with open(F_TESTIMONI, "a", encoding="utf-8") as f:
                 f.write(line)
     except Exception as e:
         log_error("_write_testimoni_real", e)
@@ -4351,7 +4287,7 @@ def callback_handler_master(call):
                 vouchers = _read_all_vouchers()
                 jumlah = len(vouchers)
                 if os.path.exists(F_VOUCHERS):
-                    with safe_write_file(F_VOUCHERS, "w", encoding="utf-8") as f:
+                    with open(F_VOUCHERS, "w", encoding="utf-8") as f:
                         f.write("")
                 bot.edit_message_text(chat_id=chat_id, message_id=message_id,
                                       text=f"✅ <b>{jumlah} voucher berhasil dihapus semua!</b>",
@@ -4586,7 +4522,7 @@ def callback_handler_master(call):
                 )
             elif tipe == "diskon":
                 try:
-                    with safe_write_file(F_USER_VOUCHER, "a", encoding="utf-8") as f:
+                    with open(F_USER_VOUCHER, "a", encoding="utf-8") as f:
                         f.write(f"{chat_id}|DISKON{nilai}|{int(time.time())}\n")
                 except Exception as _e:
                     log_error("ignored", _e)
@@ -5189,7 +5125,7 @@ def callback_handler_master(call):
             bot.edit_message_text(chat_id=chat_id, message_id=message_id,
                                   text=f"⭐ <b>Terima kasih rating {rating_val} bintang!</b>\nPilih ulasan:",
                                   parse_mode="HTML", reply_markup=markup_ulasan)
-            with safe_write_file(os.path.join(DATA_DIR, f"pending_review_{chat_id}.txt"), "w", encoding="utf-8") as f:
+            with open(os.path.join(DATA_DIR, f"pending_review_{chat_id}.txt"), "w", encoding="utf-8") as f:
                 f.write(f"{resi_code}|{rating_val}")
             return
 
@@ -5704,7 +5640,7 @@ def cmd_schedulebc(message):
     when = now.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
     if when <= now:
         when += timedelta(days=1)
-    with safe_write_file(F_SCHEDULE, 'a', encoding='utf-8') as f:
+    with open(F_SCHEDULE, 'a', encoding='utf-8') as f:
         f.write(str(int(when.timestamp())) + '|' + parts[2].replace('\n', ' ').replace('|', '/')[:900] + '\n')
     audit_log('SCHEDULE_BC', message.chat.id, when.strftime('%d-%m %H:%M'))
     bot.reply_to(message, "✅ Broadcast dijadwalkan: <b>" + when.strftime('%d-%m-%Y %H:%M') + " WIB</b>", parse_mode="HTML")
@@ -6237,7 +6173,7 @@ def read_paket_override():
 def write_paket_override(ov):
     try:
         tmp = F_PAKET_OVERRIDE + ".tmp"
-        with safe_write_file(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             for k, v in ov.items():
                 f.write(k + "|" + str(v['harga']) + "|" + str(v['poin']) + "\n")
         os.replace(tmp, F_PAKET_OVERRIDE)
@@ -6306,7 +6242,7 @@ def save_custom_paket(paket_dict):
         for kode, p in paket_dict.items():
             rows.append(f"{kode}|{p['nama']}|{p['harga']}|{p['poin']}|{p['deskripsi']}|{p['kategori']}|{p['stok']}")
         tmp = F_CUSTOM_PAKET + ".tmp"
-        with safe_write_file(tmp, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             f.write("\n".join(rows) + ("\n" if rows else ""))
         os.replace(tmp, F_CUSTOM_PAKET)
         return True
@@ -6332,7 +6268,7 @@ def read_blacklist():
 
 def save_blacklist(bl):
     try:
-        with safe_write_file(F_BLACKLIST, "w", encoding="utf-8") as f:
+        with open(F_BLACKLIST, "w", encoding="utf-8") as f:
             f.write("\n".join(sorted(bl)) + ("\n" if bl else ""))
         return True
     except Exception as e:
@@ -6376,7 +6312,7 @@ def get_all_paket_combined():
 def write_restock_log(kode, stok_lama, stok_baru, trigger="manual"):
     try:
         now_str = datetime.now(WIB).strftime('%d-%m-%Y %H:%M:%S')
-        with safe_write_file(F_RESTOCK_LOG, "a", encoding="utf-8") as f:
+        with open(F_RESTOCK_LOG, "a", encoding="utf-8") as f:
             f.write(f"{now_str}|{kode}|{stok_lama}|{stok_baru}|{trigger}\n")
     except Exception as e:
         log_error("write_restock_log", e)
@@ -6964,7 +6900,7 @@ def cmd_unblock(message):
             with open(F_BLOCKED, "r", encoding="utf-8") as f:
                 lines = [ln for ln in f if ln.strip()]
             kept = [ln for ln in lines if not ln.startswith(uid + "|")]
-            with safe_write_file(F_BLOCKED, "w", encoding="utf-8") as f:
+            with open(F_BLOCKED, "w", encoding="utf-8") as f:
                 f.writelines(kept)
         _spam_tracker.pop(uid, None)
         bot.reply_to(message, "OK User " + uid + " di-unblock.")
@@ -7047,7 +6983,7 @@ def cmd_fixcustompaket(message):
             shutil.copy2(F_CUSTOM_PAKET, F_CUSTOM_PAKET + ".corruptbak")
         except Exception as _e:
             log_error("ignored", _e)
-        with safe_write_file(F_CUSTOM_PAKET, "w", encoding="utf-8") as f:
+        with open(F_CUSTOM_PAKET, "w", encoding="utf-8") as f:
             f.writelines(valid_rows)
         bot.reply_to(
             message,

@@ -1020,15 +1020,24 @@ body.light-mode .admin-graph { background: rgba(139,92,246,0.05); }
         <div class="modal-desc" style="text-align:center;">
             <b>📌 CARA LOGIN:</b><br><br>
             1. Chat bot <b>@Pakel_Mlbb_Store_bot</b> lalu ketik <b>/start</b><br>
-            2. Buka <b>Profil</b> → copy <b>ID Telegram</b>, tempel di bawah<br>
-            3. Nama akunmu muncul → tekan <b>Kirim Kode</b><br>
-            4. Bot mengirim <b>kode 6 digit</b> (berlaku 5 menit, sekali pakai)<br>
-            5. Masukkan kode → centang hijau → masuk<br><br>
+            2. Masukkan <b>ID Telegram atau @username</b> yang terhubung ke akun<br>
+            3. Masukkan password akun setelah nama ditemukan<br>
+            4. Tekan <b>Kirim Kode</b>, lalu masukkan OTP 6 digit dari bot<br>
+            5. Kode berlaku 5 menit dan hanya bisa dipakai sekali<br><br>
             <b style="color:#FFCC00;">⚠️ 1 akun hanya bisa aktif di 1 perangkat</b>
         </div>
         <div class="form-group" style="margin-bottom:14px;">
-            <label class="form-label">🆔 ID TELEGRAM ANDA</label>
-            <input type="text" class="form-input" id="inputLoginID" placeholder="Contoh: 8772023108" maxlength="15" inputmode="numeric" autocomplete="off">
+            <label class="form-label">🆔 ID TELEGRAM / @USERNAME</label>
+            <input type="text" class="form-input" id="inputLoginID" placeholder="Contoh: 8772023108 atau @username" maxlength="40" autocomplete="username" autocapitalize="none" spellcheck="false">
+            <div id="loginPasswordWrap" style="margin-top:12px;display:none;">
+                <label class="form-label" for="inputLoginPassword">🔒 PASSWORD AKUN</label>
+                <div style="position:relative;">
+                    <input type="password" class="form-input" id="inputLoginPassword" placeholder="Masukkan password akun" autocomplete="current-password" style="padding-right:48px;">
+                    <button type="button" id="toggleLoginPassword" aria-label="Tampilkan password" title="Tampilkan/sembunyikan password" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:#A78BFA;padding:8px;cursor:pointer;">
+                        <svg id="loginEyeIcon" viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                    </button>
+                </div>
+            </div>
             <div id="loginStatus" style="margin-top:8px;font-size:11.5px;"></div>
         </div>
         <div id="loginStepSend" style="display:none;margin-bottom:14px;">
@@ -1289,6 +1298,7 @@ var _loginResendAt = 0;
 var _loginTimer = null;
 var _loginBusy = false;
 var _loginIdTimer = null;
+var _loginResolvedChatId = '';
 var _sessInvalidBusy = false;
 
 function _el(id) { return document.getElementById(id); }
@@ -1336,6 +1346,9 @@ function _loginResetSteps(clearAll) {
     var ci = _el('inputLoginCode'); if (ci) ci.value = '';
     var cs = _el('loginCodeStatus'); if (cs) cs.innerHTML = '';
     if (clearAll) {
+        _loginResolvedChatId = '';
+        var pw = _el('inputLoginPassword'); if (pw) pw.value = '';
+        var pwWrap = _el('loginPasswordWrap'); if (pwWrap) pwWrap.style.display = 'none';
         var ii = _el('inputLoginID'); if (ii) ii.value = '';
         var st = _el('loginStatus'); if (st) st.innerHTML = '';
     }
@@ -1366,30 +1379,50 @@ async function _verifySessionBackground() {
 
 function onLoginIdInput() {
     clearTimeout(_loginIdTimer);
+    _loginResolvedChatId = '';
     _loginResetSteps(false);
-    var id = (_el('inputLoginID').value || '').trim();
+    var raw = (_el('inputLoginID').value || '').trim();
     var st = _el('loginStatus');
-    if (!id) { st.innerHTML = ''; return; }
-    if (!/^\d+$/.test(id)) { st.innerHTML = _msgHtml('#EF4444', '❌ ID Telegram hanya berisi angka'); return; }
-    if (id.length < 8) { st.innerHTML = ''; return; }
-    if (!isValidTelegramId(id)) { st.innerHTML = _msgHtml('#EF4444', '❌ ID tidak valid (8-15 digit)'); return; }
+    var pwWrap = _el('loginPasswordWrap');
+    if (pwWrap) pwWrap.style.display = 'none';
+    if (!raw) { st.innerHTML = ''; return; }
+    var valid = /^\d{8,15}$/.test(raw) || /^@?[A-Za-z][A-Za-z0-9_]{4,31}$/.test(raw);
+    if (!valid) { st.innerHTML = _msgHtml('#EF4444', '❌ Masukkan ID Telegram 8–15 digit atau @username yang valid'); return; }
     st.innerHTML = _msgHtml('#FBBF24', '⏳ Mencari akun...');
-    _loginIdTimer = setTimeout(function() { _lookupLoginId(id, false); }, 500);
+    _loginIdTimer = setTimeout(function() { _lookupLoginId(raw, false); }, 500);
 }
 
 async function _lookupLoginId(id, force) {
-    if (force) { try { delete _verifyCache[id]; } catch (e) { console.warn(e); } }
+    id = String(id || '').trim();
+    if (force) { _loginResolvedChatId = ''; }
     var st = _el('loginStatus');
-    var res = await verifyTelegramId(id);
-    if (((_el('inputLoginID').value || '').trim()) !== id) return;
-    var recheck = ' <a href="#" onclick="_lookupLoginId(\'' + id + '\', true); return false;" style="color:#06B6D4;">🔄 Cek ulang</a>';
-    if (res && res.ok && res.found) {
-        st.innerHTML = _msgHtml('#10B981', '✅ Akun ditemukan: <b>' + escapeHtml(res.nama || 'User') + '</b>' + (res.username ? ' (@' + escapeHtml(res.username) + ')' : ''));
-        _el('loginStepSend').style.display = 'block';
-    } else if (res && res.found === false) {
-        st.innerHTML = _msgHtml('#EF4444', '❌ Akun tidak ditemukan. Buka @' + BOT_USERNAME + ', tekan /start, lalu coba lagi.') + recheck;
-    } else {
-        st.innerHTML = _msgHtml('#FBBF24', '⚠️ Tidak bisa mengecek akun, periksa koneksi internet.') + recheck;
+    try {
+        var r = await safeFetch(API_URL + '/api/auth/lookup?q=' + encodeURIComponent(id), { method: 'GET', skipAuthHandler: true });
+        var j = await safeJson(r);
+        if (((_el('inputLoginID').value || '').trim()) !== id) return;
+        var recheck = ' <a href="#" onclick="_lookupLoginId(document.getElementById(\'inputLoginID\').value, true); return false;" style="color:#06B6D4;">🔄 Cek ulang</a>';
+        if (r.ok && j && j.status === 'OK' && j.found && /^\d{8,15}$/.test(String(j.chat_id || ''))) {
+            _loginResolvedChatId = String(j.chat_id);
+            st.innerHTML = _msgHtml('#10B981', '✅ Akun ditemukan: <b>' + escapeHtml(j.nama || 'User') + '</b>' + (j.username ? ' (@' + escapeHtml(j.username) + ')' : ''));
+            var pwWrap = _el('loginPasswordWrap');
+            if (pwWrap) pwWrap.style.display = j.has_account ? 'block' : 'none';
+            if (j.has_account) {
+                _el('loginStepSend').style.display = 'block';
+            } else {
+                _el('loginStepSend').style.display = 'none';
+                st.innerHTML += '<br>' + _msgHtml('#FBBF24', 'ℹ️ Akun PakelStore belum dibuat untuk ID ini. Selesaikan pembuatan akun terlebih dahulu.');
+            }
+        } else if (j && j.found === false) {
+            _loginResolvedChatId = '';
+            st.innerHTML = _msgHtml('#EF4444', '❌ Akun tidak ditemukan. Buka @' + BOT_USERNAME + ', tekan /start, lalu coba lagi.') + recheck;
+        } else {
+            _loginResolvedChatId = '';
+            st.innerHTML = _msgHtml('#FBBF24', '⚠️ Tidak bisa mengecek akun. Periksa koneksi lalu coba lagi.') + recheck;
+        }
+    } catch (e) {
+        console.warn('[auth] lookup gagal', e);
+        _loginResolvedChatId = '';
+        if (((_el('inputLoginID').value || '').trim()) === id) st.innerHTML = _msgHtml('#FBBF24', '⚠️ Koneksi bermasalah saat mencari akun. Coba cek ulang.');
     }
 }
 
@@ -1462,8 +1495,8 @@ function _showLockBox(device, msg) {
 
 async function sendLoginCode(purpose) {
     if (_loginBusy) return;
-    var id = (_el('inputLoginID').value || '').trim();
-    if (!isValidTelegramId(id)) { showToast('❌ ID Telegram tidak valid', 'error', 3000); return; }
+    var id = _loginResolvedChatId;
+    if (!/^\d{8,15}$/.test(id)) { showToast('❌ Cari akun menggunakan ID Telegram atau @username terlebih dahulu', 'error', 3000); return; }
     purpose = purpose || 'login';
     _loginBusy = true;
     var b1 = _el('btnSendCode'), b2 = _el('btnSendLogoutCode'), rb = _el('btnResendCode');
@@ -1471,6 +1504,26 @@ async function sendLoginCode(purpose) {
     if (rb) rb.disabled = true;
     var st = _el('loginStatus');
     try {
+        if (purpose === 'login') {
+            var password = (_el('inputLoginPassword') && _el('inputLoginPassword').value) || '';
+            if (!password) {
+                var pwWrap = _el('loginPasswordWrap'); if (pwWrap) pwWrap.style.display = 'block';
+                showToast('Masukkan password akun terlebih dahulu', 'warning', 3500);
+                return;
+            }
+            var pr = await safeFetch(API_URL + '/api/auth/check-password', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ chat_id: id, device_id: getDeviceId(), password: password }),
+                timeoutMs: 15000, skipAuthHandler: true
+            });
+            var pj = await safeJson(pr);
+            if (!pr.ok || !pj || pj.status !== 'OK') {
+                var pm = (pj && pj.message) ? pj.message : 'Password tidak dapat diverifikasi';
+                st.innerHTML = _msgHtml('#EF4444', '❌ ' + escapeHtml(pm));
+                showToast('❌ ' + pm, 'error', 4000);
+                return;
+            }
+        }
         var r = await safeFetch(API_URL + '/api/auth/send-code', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ chat_id: id, device_id: getDeviceId(), purpose: purpose }),
@@ -1530,11 +1583,11 @@ function _shakeCode() {
 
 async function submitLoginAPK() {
     if (_loginBusy) return;
-    var id = (_el('inputLoginID').value || '').trim();
+    var id = _loginResolvedChatId;
     var code = (_el('inputLoginCode').value || '').trim();
     var cs = _el('loginCodeStatus');
     var btn = _el('btnSubmitLogin');
-    if (!isValidTelegramId(id)) { cs.innerHTML = _msgHtml('#EF4444', '❌ ID tidak valid'); soundError(); return; }
+    if (!/^\d{8,15}$/.test(id)) { cs.innerHTML = _msgHtml('#EF4444', '❌ Akun belum berhasil ditemukan'); soundError(); return; }
     if (!/^\d{6}$/.test(code)) { cs.innerHTML = _msgHtml('#EF4444', '❌ Kode harus 6 digit angka'); soundError(); return; }
     _loginBusy = true;
     var origText = btn.textContent;
@@ -1550,7 +1603,7 @@ async function submitLoginAPK() {
         if (j && j.status === 'OK' && _loginMode === 'logout') {
             showToast('✅ Perangkat lain berhasil dikeluarkan. Silakan login.', 'success', 5000);
             _loginResetSteps(false);
-            await _lookupLoginId(id, false);
+            await _lookupLoginId((_el('inputLoginID').value || '').trim(), false);
             return;
         }
         if (j && j.status === 'OK' && j.token) {
@@ -1638,6 +1691,17 @@ function logoutAPK() {
 document.addEventListener('DOMContentLoaded', function() {
     var a = _el('inputLoginID'); if (a) a.addEventListener('input', onLoginIdInput);
     var c = _el('inputLoginCode'); if (c) c.addEventListener('input', onLoginCodeInput);
+    var eyeBtn = _el('toggleLoginPassword');
+    if (eyeBtn) eyeBtn.addEventListener('click', function() {
+        var input = _el('inputLoginPassword'); var icon = _el('loginEyeIcon');
+        if (!input) return;
+        var reveal = input.type === 'password';
+        input.type = reveal ? 'text' : 'password';
+        eyeBtn.setAttribute('aria-label', reveal ? 'Sembunyikan password' : 'Tampilkan password');
+        if (icon) icon.innerHTML = reveal
+            ? '<path d="M3 3l18 18"/><path d="M10.6 10.6a2 2 0 002.8 2.8"/><path d="M9.9 5.2A10.8 10.8 0 0112 5c6.4 0 10 7 10 7a16 16 0 01-3.1 3.8"/><path d="M6.2 6.2C3.5 8 2 12 2 12s3.6 7 10 7c1.4 0 2.6-.3 3.7-.8"/>'
+            : '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>';
+    });
 });
 
 /* ===== SOUND SYSTEM ===== */
