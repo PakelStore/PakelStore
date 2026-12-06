@@ -661,22 +661,20 @@ body.light-mode .admin-graph { background: rgba(139,92,246,0.05); }
 .login-timers b{color:#FBBF24;font-family:'Courier New',monospace}
 .login-lock-box{background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.45);border-radius:12px;padding:14px;margin-bottom:14px;color:#FCA5A5}
 </style>
-</head><body>
+<style id="patch-total-v2-style">
+.ps-splash{position:fixed!important;inset:0!important;z-index:999999!important;display:flex!important;flex-direction:column;align-items:center;justify-content:center;overflow:hidden;background:radial-gradient(circle at 50% 35%,#173d73,#0a1d3d 40%,#030914 78%,#01040a);color:#fff}.ps-splash:before{content:"";position:absolute;inset:-30%;background:conic-gradient(from 0deg,transparent 0 72%,rgba(245,196,81,.12) 78%,transparent 84%);animation:psSpin 8s linear infinite}.ps-particles{position:absolute;inset:0;opacity:.6;background-image:radial-gradient(circle,rgba(89,217,255,.8) 1px,transparent 1.5px);background-size:46px 46px;animation:psFloat 5s linear infinite}.ps-emblem{position:relative;width:92px;height:92px;border:2px solid #f5c451;border-radius:28px;display:grid;place-items:center;font-size:31px;font-weight:1000;color:#fff0a8;box-shadow:0 0 28px rgba(245,196,81,.3);background:linear-gradient(145deg,#102d59,#050d1d)}.ps-brand{position:relative;margin-top:18px;font-size:31px;font-weight:1000;letter-spacing:3px}.ps-subtitle{position:relative;margin-top:5px;color:#fff0a8;font-size:11px;font-weight:900;letter-spacing:2.8px}.ps-server{position:relative;margin-top:14px;padding:6px 12px;border:1px solid rgba(89,217,255,.35);border-radius:999px;color:#9fe9ff;font-size:10px;font-weight:900;letter-spacing:1.5px}.ps-loader-wrap{position:relative;width:min(420px,82vw);margin-top:42px}.ps-loader-top{display:flex;justify-content:space-between;font-size:10px;font-weight:900;color:#c7d9ef;margin-bottom:8px}.ps-loader-top b{color:#fff0a8}.ps-loader{height:8px;border-radius:999px;background:#071224;border:1px solid rgba(245,196,81,.35);overflow:hidden}.ps-loader #psLoadingBar{height:100%;width:0;background:linear-gradient(90deg,#2ba7ff,#69e8ff,#f5c451);box-shadow:0 0 18px rgba(89,217,255,.65);transition:width .08s}.ps-tip{margin-top:11px;text-align:center;color:#8fa7c5;font-size:10px}.ps-pass-wrap{position:relative}.ps-pass-wrap .form-input{padding-right:50px}.ps-eye{position:absolute;right:5px;top:50%;transform:translateY(-50%);width:42px;height:42px;border:0;background:transparent;cursor:pointer;color:#a78bfa}.ps-eye:before{content:"";display:block;width:20px;height:14px;margin:auto;border:2px solid currentColor;border-radius:70% 30%;transform:rotate(-12deg)}.ps-eye:after{content:"";position:absolute;left:14px;right:14px;top:20px;height:2px;background:currentColor;transform:rotate(-38deg)}.ps-eye.is-visible:after{display:none}.ps-strength{height:5px;background:#111827;border-radius:999px;overflow:hidden;margin-top:7px}.ps-strength>div{height:100%;width:0;transition:.2s}.ps-strength-text,.ps-resolved{font-size:10px;color:#94a3b8;margin-top:5px;min-height:14px}.ps-auth-status{min-height:18px;margin-top:10px;font-size:11px}.ps-otp-note{font-size:11px;color:#94a3b8;padding:10px;border-radius:10px;background:rgba(15,23,42,.7);margin:8px 0}.ps-login-links{display:flex;justify-content:center;align-items:center;gap:7px;margin:10px 0 4px;font-size:10px}.ps-login-links button{border:0;background:none;color:#a78bfa;cursor:pointer;font-weight:800}.ps-history-box{margin:8px 0;padding:10px;border:1px solid rgba(148,163,184,.15);border-radius:12px;background:rgba(15,23,42,.65);font-size:10px;color:#cbd5e1}.ps-history-row{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid rgba(148,163,184,.1)}@keyframes psSpin{to{transform:rotate(360deg)}}@keyframes psFloat{to{background-position:0 46px}}
+</style></head><body>
 <div id="antiScamBanner">
     <div class="asb-icon">🛡️</div>
     <div class="asb-text"><b>PAKEL MLBBSTORE 100% AMAN.</b> Kami <b>TIDAK PERNAH</b> minta password/OTP/data pribadi. Waspada penipu yang mengaku dari kami!</div>
 </div>
-<div id="splash">
-    <div class="splash-logo"><div class="splash-logo-icon">🎮</div></div>
-    <div class="splash-title">PAKEL MLBBSTORE</div>
-    <div class="splash-sub">OFFICIAL PREMIUM STORE</div>
-    <div class="splash-loader"></div>
-    <div class="splash-status" id="splashStatus">🛡️ Establishing secure connection...</div>
-</div>
-<div id="hackerLoad">
-    <canvas id="matrixCanvas"></canvas>
-    <div class="hacker-content">
-        <div class="hacker-logo">🛡️</div>
+<div id="splash" class="ps-splash">
+<div class="ps-particles"></div><div class="ps-emblem">PS</div>
+<div class="ps-brand">PAKELSTORE</div><div class="ps-subtitle">OFFICIAL MLBB VIP STORE</div>
+<div class="ps-server">SERVER: ID-VIP</div>
+<div class="ps-loader-wrap"><div class="ps-loader-top"><span id="psLoadingText">MENYIAPKAN STORE...</span><b id="psLoadingPct">0%</b></div>
+<div class="ps-loader"><div id="psLoadingBar"></div></div>
+<div class="ps-tip" id="psStoreTip">Store Tips: Jangan pernah bagikan password atau OTP kepada siapa pun.</div></div></div>
         <div class="hacker-title">PAKEL VIP ACCESS</div>
         <div class="hacker-terminal" id="hackerTerminal"></div>
         <div class="hacker-progress"><div class="hacker-progress-bar" id="hackerBar"></div></div>
@@ -1009,6 +1007,15 @@ body.light-mode .admin-graph { background: rgba(139,92,246,0.05); }
     </div>
 </div>
 
+<!-- PATCH TOTAL AUTH -->
+<div class="modal-overlay" id="modalAuthExtra"><div class="modal-sheet" onclick="event.stopPropagation()">
+<div class="ps-auth-head"><div class="ps-auth-logo">🔐</div><div><div class="modal-title" id="authExtraTitle">BUAT AKUN</div><div class="ps-auth-sub">OTP Telegram 6 digit</div></div><button class="btn-modal-secondary ps-auth-close" onclick="closeAuthExtra()">✕</button></div>
+<div class="form-group"><label class="form-label">🆔 ID TELEGRAM / @USERNAME</label><input class="form-input" id="extraAuthId" autocomplete="username" placeholder="8772023108 atau @username"><div class="ps-resolved" id="extraResolved"></div></div>
+<div class="form-group"><label class="form-label">🔒 PASSWORD</label><div class="ps-pass-wrap"><input type="password" class="form-input" id="extraPassword" autocomplete="new-password" placeholder="Min. 8 karakter, huruf besar + angka"><button type="button" class="ps-eye" data-eye-for="extraPassword"></button></div><div class="ps-strength"><div id="extraStrengthBar"></div></div><div class="ps-strength-text" id="extraStrengthText">Wajib huruf besar + angka</div></div>
+<div class="form-group" id="extraConfirmGroup"><label class="form-label">🔒 ULANGI PASSWORD</label><div class="ps-pass-wrap"><input type="password" class="form-input" id="extraConfirm"><button type="button" class="ps-eye" data-eye-for="extraConfirm"></button></div></div>
+<div id="extraCodeGroup" style="display:none"><label class="form-label">🔑 OTP TELEGRAM 6 DIGIT</label><input class="form-input login-code-input" id="extraCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="••••••"><div class="ps-otp-note" id="extraOtpNote"></div></div>
+<div id="extraAuthStatus" class="ps-auth-status"></div><div class="modal-actions"><button class="btn-modal-primary" id="extraPrimaryBtn" onclick="extraAuthPrimary()">📨 KIRIM KODE</button><button class="btn-modal-secondary" onclick="closeAuthExtra()">BATAL</button></div>
+</div></div>
 <!-- MODAL LOGIN APK -->
 <div class="modal-overlay" id="modalLoginAPK">
     <div class="modal-sheet" onclick="event.stopPropagation()">
@@ -1058,7 +1065,8 @@ body.light-mode .admin-graph { background: rgba(139,92,246,0.05); }
             </div>
         </div>
         <div id="loginOkMark" style="display:none;text-align:center;margin-bottom:14px;"><div class="upload-check" style="margin:0 auto;">✓</div></div>
-        <div class="modal-actions">
+        <div class="ps-login-links"><button type="button" onclick="openAuthExtra('register')">🆕 Buat Akun</button><span>•</span><button type="button" onclick="openAuthExtra('reset')">🔑 Lupa Password</button><span>•</span><button type="button" onclick="showLoginHistory()">🕘 Riwayat ID</button></div><div id="loginHistoryBox" class="ps-history-box" style="display:none"></div>
+<div class="modal-actions">
             <button class="btn-modal-primary" id="btnSubmitLogin" style="display:none;" disabled onclick="submitLoginAPK()">🚀 MASUK PAKEL STORE</button>
             <button class="btn-modal-secondary" onclick="openTelegram('Pakel_Mlbb_Store_bot')">📱 BUKA BOT TELEGRAM</button>
         </div>
@@ -3909,7 +3917,7 @@ function openNetworkSettings() {
             // Layer 4: General Settings
             'intent:#Intent;action=android.settings.SETTINGS;end',
             // Layer 5: Settings via scheme
-            'intent://settings/#Intent;scheme=android-app;end'
+            'https://www.google.com/search?q=Android+network+settings'
         ];
         for (const m of methods) {
             try {
@@ -5435,7 +5443,7 @@ function openAdminLogin() {
         '<div class="admin-empty" style="padding:20px 0 10px;">🔒 Masukkan Password Admin</div>' +
         '<div class="form-group">' +
         '<label class="form-label">🔐 PASSWORD</label>' +
-        '<input type="password" class="form-input" id="adminPwdInput" placeholder="Masukkan password admin" autocomplete="off">' +
+        '<div class="ps-pass-wrap"><input type="password" class="form-input" id="adminPwdInput" placeholder="Masukkan password admin" autocomplete="off"><button type="button" class="ps-eye" data-eye-for="adminPwdInput"></button></div>' +
         '<div id="adminLoginStatus" style="margin-top:10px; font-size:11px;"></div>' +
         '</div>' +
         '<div class="modal-actions">' +
@@ -8001,5 +8009,25 @@ console.log('[ADMIN v6.0] ✅ CMD + Buat Paket + Security + Tier Progress + Kupo
     </div>
 </div>
 
-</body>
+<script id="patch-total-v2-script">
+(function(){
+"use strict";
+function runPakelSplash(){var s=document.getElementById("splash"),b=document.getElementById("psLoadingBar"),p=document.getElementById("psLoadingPct"),t=document.getElementById("psLoadingText");if(!s||!b)return;var start=Date.now(),dur=2500;function q(){var x=Math.min(100,Math.round((Date.now()-start)/dur*100));b.style.width=x+"%";p.textContent=x+"%";t.textContent=x<35?"MENYIAPKAN STORE...":x<70?"MENGAMANKAN SESI...":"MEMUAT PAKET VIP...";if(x<100)requestAnimationFrame(q);else setTimeout(function(){s.classList.add("hide");s.style.display="none"},180)}requestAnimationFrame(q)}
+window.playHackerLoading=function(cb){if(typeof cb==="function")cb()};window.startMatrixRain=function(){};window.stopMatrixRain=function(){};window.soundHacker=function(){};
+window.resolveAuthId=async function(v){v=(v||"").trim();if(/^\d{8,15}$/.test(v))return v;var r=await safeFetch(API_URL+"/api/auth/lookup?q="+encodeURIComponent(v),{method:"GET",skipAuthHandler:true});if(!r||r.status!=="OK"||!r.found)throw new Error((r&&r.message)||"Username tidak ditemukan.");return String(r.chat_id)};
+function lvl(v){var n=0;if(v.length>=8)n++;if(/[A-Z]/.test(v))n++;if(/[a-z]/.test(v))n++;if(/\d/.test(v))n++;if(/[^A-Za-z0-9]/.test(v))n++;return n}
+function stat(v,ok){var e=document.getElementById("extraAuthStatus");if(e)e.innerHTML='<span style="color:'+(ok?"#34d399":"#f87171")+'">'+v+"</span>"}
+function strength(){var p=document.getElementById("extraPassword"),b=document.getElementById("extraStrengthBar"),t=document.getElementById("extraStrengthText");if(!p)return;var n=lvl(p.value);if(b){b.style.width=n*20+"%";b.style.background=n>=4?"#34d399":n>=3?"#fbbf24":"#ef4444"}if(t)t.textContent=n>=4?"Password kuat ✓":"Wajib 8+ karakter, huruf besar + angka"}
+window.openAuthExtra=function(mode){var m=document.getElementById("modalAuthExtra");if(!m)return;m.dataset.mode=mode;m.dataset.step="";document.getElementById("authExtraTitle").textContent=mode==="register"?"BUAT AKUN":"LUPA PASSWORD";document.getElementById("extraConfirmGroup").style.display=mode==="register"?"block":"none";document.getElementById("extraCodeGroup").style.display="none";document.getElementById("extraPrimaryBtn").textContent="📨 KIRIM KODE";document.getElementById("extraAuthId").value=document.getElementById("inputLoginID")?.value||"";document.getElementById("extraPassword").value="";document.getElementById("extraConfirm").value="";document.getElementById("extraCode").value="";stat("",true);strength();m.classList.add("show")};
+window.closeAuthExtra=function(){document.getElementById("modalAuthExtra")?.classList.remove("show")};
+async function sendP(p,c){var r=await safeFetch(API_URL+"/api/auth/send-code",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({chat_id:c,device_id:getDeviceId(),purpose:p}),skipAuthHandler:true});if(!r||r.status!=="OK")throw new Error((r&&r.message)||"Gagal mengirim kode.");return r}
+async function ver(p,c,code,x){var r=await safeFetch(API_URL+"/api/auth/verify",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(Object.assign({chat_id:c,device_id:getDeviceId(),purpose:p,code:code},x||{})),skipAuthHandler:true});if(!r||r.status!=="OK")throw new Error((r&&r.message)||"Verifikasi gagal.");return r}
+window.extraAuthPrimary=async function(){var m=document.getElementById("modalAuthExtra"),mode=m?.dataset.mode,id=document.getElementById("extraAuthId").value,p=document.getElementById("extraPassword").value,c=document.getElementById("extraConfirm").value,code=document.getElementById("extraCode").value.trim();try{var cid=m.dataset.chatId||await resolveAuthId(id);document.getElementById("extraResolved").textContent="✓ ID Telegram: "+cid;if(!m.dataset.step){if(mode==="register"){if(lvl(p)<4)throw new Error("Password minimal 8 karakter, huruf besar + angka.");if(p!==c)throw new Error("Konfirmasi password tidak sama.");await sendP("register",cid)}else await sendP("reset",cid);m.dataset.chatId=cid;m.dataset.step=mode==="register"?"reg":"reset1";document.getElementById("extraCodeGroup").style.display="block";document.getElementById("extraPrimaryBtn").textContent=mode==="register"?"✅ BUAT AKUN":"✅ VERIFIKASI KODE";stat("OTP dikirim ke Telegram.",true);return}if(!/^\d{6}$/.test(code))throw new Error("OTP harus 6 digit.");if(m.dataset.step==="reg"){await ver("register",cid,code,{password:p});stat("✓ Akun berhasil dibuat. Silakan login.",true);setTimeout(closeAuthExtra,900);return}if(m.dataset.step==="reset1"){var r=await ver("reset",cid,code,{});m.dataset.resetToken=r.reset_token||"";m.dataset.step="resetSend";document.getElementById("extraCode").value="";document.getElementById("extraPrimaryBtn").textContent="📨 KIRIM KODE KONFIRMASI";stat("Kode pertama benar.",true);return}if(m.dataset.step==="resetSend"){await sendP("reset_confirm",cid);m.dataset.step="reset2";document.getElementById("extraCode").value="";document.getElementById("extraPrimaryBtn").textContent="🔑 UBAH PASSWORD";stat("OTP konfirmasi terkirim.",true);return}if(m.dataset.step==="reset2"){if(lvl(p)<4)throw new Error("Password baru minimal 8 karakter, huruf besar + angka.");await ver("reset_confirm",cid,code,{new_password:p,reset_token:m.dataset.resetToken});stat("✓ Password berhasil diubah.",true);setTimeout(closeAuthExtra,1000)}}catch(e){stat("⚠️ "+(e.message||"Terjadi kesalahan"),false)}};
+window.showLoginHistory=function(){var b=document.getElementById("loginHistoryBox"),a=[];try{a=JSON.parse(localStorage.getItem("pakel_login_history")||"[]")}catch(e){}b.innerHTML=a.length?a.slice(0,5).map(function(x){return '<div class="ps-history-row"><span>👤 '+x.id+'</span><span>'+new Date(x.ts).toLocaleDateString("id-ID")+"</span></div>"}).join(""):"Belum ada riwayat ID login.";b.style.display="block"};
+window.recordLoginHistory=function(id){try{var a=JSON.parse(localStorage.getItem("pakel_login_history")||"[]").filter(function(x){return x.id!==id});a.unshift({id:id,ts:Date.now()});localStorage.setItem("pakel_login_history",JSON.stringify(a.slice(0,8)))}catch(e){}};
+document.addEventListener("click",function(e){var b=e.target.closest&&e.target.closest("[data-eye-for]");if(!b)return;var x=document.getElementById(b.getAttribute("data-eye-for"));if(!x)return;x.type=x.type==="password"?"text":"password";b.classList.toggle("is-visible",x.type==="text")});
+document.addEventListener("input",function(e){if(e.target?.id==="extraPassword")strength()});
+document.addEventListener("DOMContentLoaded",runPakelSplash);
+})();
+</script></body>
 </html>
