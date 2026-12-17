@@ -10,3 +10,5 @@ requests>=2.31
 # Opsional (dimuat hanya saat dipakai; hapus baris di bawah kalau fiturnya tidak dipakai biar build lebih cepat)
 matplotlib>=3.7      # grafik laporan di bot (import di dalam fungsi)
 groq>=0.9            # AI CS (saat ini AI_ENABLED = False)
+
+Pillow>=10.1.0

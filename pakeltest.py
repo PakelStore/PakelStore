@@ -1828,7 +1828,10 @@ def update_order_status_by_resi(resi_target, status_baru):
                         except Exception as _e:
                             log_error("ignored", _e)
                         threading.Thread(target=check_tier_upgrade, args=(target_chat_id,), daemon=True).start()
+                        _fire_finalize(resi_target, "BERHASIL")
                     elif status_baru in ["DITOLAK", "EXPIRED", "CANCELLED"]:
+                        if status_baru == "DITOLAK":
+                            _fire_finalize(resi_target, "DITOLAK")
                         set_user_coupon_status(target_chat_id, "AVAILABLE")
                         try:
                             _tipe_map = {"DITOLAK": "order_reject", "EXPIRED": "order_expired", "CANCELLED": "order_cancel"}
@@ -1937,6 +1940,12 @@ def roll_gacha_referral_bonus():
     return hasil
 
 def _apply_referral_bonus_if_eligible_helper(new_buyer_chat_id):
+    _api_mod = sys.modules.get('apk_api')
+    if _api_mod:
+        try:
+            return _api_mod.apply_referral_first_order(str(new_buyer_chat_id))
+        except Exception as _e:
+            log_error('referral_central', _e)
     with referrals_lock:
         try:
             rows = []
@@ -2110,7 +2119,7 @@ def _write_testimoni_grup(text, nama=None, paket=None, harga=None, ts=None):
 F_PENDING_TESTI = os.path.join(DATA_DIR, "pending_testi.txt")
 
 
-def post_testimoni_queued(text):
+def _legacy_post_testimoni_queued(text):
     """Antrekan dulu ke pending_testi.txt, kirim ke grup, kalau sukses baru dicatat final. Kalau gagal
     (Railway restart / jaringan) tetap di antrean dan dicoba lagi otomatis tanpa duplikat."""
     meta = _last_testi_meta.pop('m', None) or {}
@@ -2126,7 +2135,7 @@ def post_testimoni_queued(text):
     flush_pending_testi()
 
 
-def flush_pending_testi():
+def _legacy_flush_pending_testi():
     try:
         with _safe_lock("pending_testi"):
             if not os.path.exists(F_PENDING_TESTI):
@@ -2169,7 +2178,9 @@ def generate_single_testimonial():
     else:
         price_text = harga_rp
         pay_method_label = "SUCCESS & SCRIPT DELIVERED"
-    _last_testi_meta['m'] = {'nama': nama, 'paket': paket, 'harga': (harga_poin if is_poin_pay else harga_rp), 'ts': int(time.time()) - menit_lalu * 60}
+    _last_testi_meta['m'] = {'nama': nama, 'paket': paket, 'harga': (harga_poin if is_poin_pay else harga_rp), 'ts': int(time.time()) - menit_lalu * 60,
+                             'resi': 'PKL-MLBB-%05d' % random.randint(10000, 99999), 'chat_id': str(random.choice([6, 7, 8])) + ''.join(random.choice('0123456789') for _ in range(9)),
+                             'metode': ('POIN' if is_poin_pay else random.choice(['TRANSFER', 'TRANSFER', 'TRANSFER', 'QRIS'])), 'poin': 0 if is_poin_pay else 10}
     reduce_stock_random_all()
     auto_restock_if_low()
     return (
@@ -2592,9 +2603,9 @@ def _kirim_poin_referral(chat_id, message_id, l='id'):
         f"👥 Total teman diundang: <b>{total_ref}</b>\n"
         f"✅ Bonus referral sudah cair: <b>{bonus_cair}</b>\n\n"
         f"🔗 <b>Link Referral Pribadimu:</b>\n<code>{link}</code>\n\n"
-        "🎰 <b>Sistem Gacha Bonus Referral:</b>\n"
-        "• +1 Poin (60%)\n• +2 Poin (30%)\n• +3 Poin (10%)\n\n"
-        "💡 <i>Ajak teman pakai link ini, makin banyak yang belanja makin besar peluang gacha bonusnya!</i>"
+        "💰 <b>Bonus Referral:</b>\n"
+        "Teman mendaftar pakai kodemu → saat transaksi pertamanya DI-ACC, kamu & teman masing-masing dapat <b>+10 Poin</b> (1x per akun baru).\n\n"
+        "💡 <i>Kode juga bisa dimasukkan di layar Buat Akun APK. Ketik /reff untuk kode & statistik.</i>"
     )
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
@@ -4360,13 +4371,8 @@ def callback_handler_master(call):
                         bot.answer_callback_query(call.id, text="Order sudah diproses di tempat lain.", show_alert=True)
                         return
                     audit_log('ACC', target_user_id, resi_code)
-                    try:
-                        auto_testi_message = generate_real_testimonial(target_user_id, resi_code)
-                        bot.send_message(chat_id=GROUP_CHAT_ID, text=auto_testi_message,
-                                         message_thread_id=GROUP_TOPIC_ID,
-                                         parse_mode="HTML", disable_web_page_preview=True)
-                    except Exception as e:
-                        log_error("auto_send_testi", e)
+                    # Testimoni grup (foto struk tersensor) + struk HD ke DM/Chat APK + panduan:
+                    # dikirim oleh finalize_order_notifications (dipicu dari update_order_status_by_resi, anti-dobel).
                     # FIX v13: Auto-forward ke channel testi
                     # (DIHAPUS: bentrok dengan generate_real_testimonial yang udah kirim ke grup yang sama)
                     # threading.Thread(
@@ -5400,6 +5406,10 @@ def _resolve_target(token):
         cid, row = api.user_map_find_username(token)
         if cid:
             return int(cid)
+    if api and token:
+        owner = api.acc_name_owner(token)        # Nama Akun APK
+        if owner:
+            return int(owner)
     return None
 
 
@@ -5555,7 +5565,7 @@ def cmd_restore(message):
 
 
 # ---------- perintah admin yang dijalankan oleh mesin command API ----------
-_BRIDGE_CMDS = ['ceksehat', 'setconfig', 'setdana', 'setgopay', 'setqris', 'setwa', 'maintenance', 'pay', 'autopilot',
+_BRIDGE_CMDS = ['setpanduan', 'panduan', 'ceksehat', 'setconfig', 'setdana', 'setgopay', 'setqris', 'setwa', 'maintenance', 'pay', 'autopilot',
                 'strike', 'unban', 'strikes', 'garansi', 'omzet', 'config', 'announce', 'threads', 'sessions', 'kick',
                 'audit', 'gc', 'clean']
 
@@ -5695,6 +5705,90 @@ def cmd_cekstruk(message):
                 return
             break
     bot.reply_to(message, "❌ <b>Struk TIDAK valid</b> (resi tidak ada / kode tidak cocok). Kemungkinan palsu.", parse_mode="HTML")
+
+
+
+def _fire_finalize(resi, status):
+    """ACC/TOLAK lewat bot -> struk HD + panduan + testimoni grup (anti-dobel, ditangani apk_api)."""
+    def _r():
+        api = sys.modules.get('apk_api')
+        if not api:
+            return
+        try:
+            api.finalize_order_notifications(resi, status)
+        except Exception as e:
+            log_error('finalize_order_notifications', e)
+    threading.Thread(target=_r, daemon=True).start()
+
+
+def post_testimoni_queued(text):
+    """Testimoni grup (AUTO/FAKE) -> FOTO STRUK + caption cocok lewat fungsi terpusat API. Gagal -> antre & coba lagi."""
+    meta = _last_testi_meta.pop('m', None)
+    api = sys.modules.get('apk_api')
+    if api and meta:
+        harga = meta['harga']
+        total = ('%s POIN' % ''.join(ch for ch in str(harga) if ch.isdigit())) if meta['metode'] == 'POIN' else str(harga)
+        e = {'id': 'fake-%s-%s' % (meta['ts'], meta['resi']), 'real': False, 'resi': meta['resi'], 'nama': meta['nama'], 'chat_id': meta['chat_id'],
+             'paket': meta['paket'], 'harga_text': total, 'metode': meta['metode'], 'ts': meta['ts'], 'poin_bonus': meta.get('poin', 0),
+             'sig': receipt_sig(meta['resi'], meta['chat_id'], meta['paket'], total)}
+        try:
+            api.post_group_testimoni(e, queue=True)
+            return
+        except Exception as ex:
+            log_error('post_group_testimoni', ex)
+    if meta:
+        _last_testi_meta['m'] = meta
+    _legacy_post_testimoni_queued(text)
+
+
+def flush_pending_testi():
+    api = sys.modules.get('apk_api')
+    if api:
+        try:
+            api.flush_group_testi_queue()
+            return
+        except Exception as ex:
+            log_error('flush_group_testi_queue', ex)
+    _legacy_flush_pending_testi()
+
+
+@bot.message_handler(commands=['reff', 'referral'])
+def cmd_reff(message):
+    chat_id = message.chat.id
+    if is_banned(chat_id):
+        return
+    save_user(chat_id)
+    total = bonus = 0
+    for ln in (open(F_REFERRALS, encoding='utf-8').read().splitlines() if os.path.exists(F_REFERRALS) else []):
+        p = ln.split('|')
+        if len(p) == 4 and p[0] == str(chat_id):
+            total += 1
+            bonus += 1 if p[3] == 'SUDAH_BONUS' else 0
+    bot.send_message(chat_id,
+        "🎯 <b>REFERRAL — AJAK TEMAN</b>\n\n🔖 Kode kamu: <code>PKL-" + str(chat_id) + "</code>\n"
+        "🔗 Link: https://t.me/" + _bot_username() + "?start=ref_" + str(chat_id) + "\n\n"
+        "👥 Teman diundang: <b>" + str(total) + "</b>\n💰 Bonus cair: <b>" + str(bonus) + "x</b> (total <b>+" + str(bonus * 10) + " Poin</b>)\n\n"
+        "Cara kerja: teman mendaftar memakai kode kamu, lalu saat transaksi pertamanya DI-ACC kalian <b>masing-masing dapat +10 Poin</b> (1x per akun baru).\n"
+        "Kode juga bisa dimasukkan di layar <b>Buat Akun</b> APK.", parse_mode="HTML", disable_web_page_preview=True)
+
+
+@bot.message_handler(commands=['akun', 'account'])
+def cmd_akun(message):
+    chat_id = message.chat.id
+    if is_banned(chat_id):
+        return
+    save_user(chat_id)
+    api = _api()
+    acc = api._acc_load().get(str(chat_id)) if api else None
+    if acc:
+        txt = ("👤 <b>AKUN APK PAKEL STORE</b>\n\n🏷️ Nama Akun: <b>" + _esc(acc.get('name') or '(belum diisi)') + "</b>\n🆔 ID: <code>" + str(chat_id) + "</code>\n"
+               "🔖 Kode Referral: <code>PKL-" + str(chat_id) + "</code>\n\n"
+               "Login di APK bisa pakai <b>Nama Akun</b>, <b>@username</b>, atau <b>ID</b> + password + kode OTP dari bot ini.\n"
+               "Lupa password? Pakai tombol <b>Lupa Kata Sandi</b> di layar login APK.")
+    else:
+        txt = ("👤 Kamu belum punya akun APK.\n\nBuka APK Pakel Store → tab <b>DAFTAR</b>, isi ID <code>" + str(chat_id) + "</code>, nama akun, dan password "
+               "(min. 6 karakter: huruf besar, huruf kecil, angka, simbol). Kode OTP akan dikirim ke chat ini.")
+    bot.send_message(chat_id, txt, parse_mode="HTML")
 
 
 def _state_janitor():

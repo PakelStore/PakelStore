@@ -478,19 +478,26 @@ _PURPOSE_TXT = {
     'reset': ("🔑 <b>KODE LUPA PASSWORD</b>", "<b>memverifikasi permintaan reset password</b> akunmu"),
     'reset_confirm': ("✅ <b>KODE KONFIRMASI UBAH PASSWORD</b>", "<b>mengonfirmasi perubahan password</b> akunmu"),
 }
-_PW_RE = re.compile(r'^[\x21-\x7E]{8,64}$')
+_PW_RE = re.compile(r'^[\x21-\x7E]{6,64}$')
 
 
 def pw_level(pw):
-    """0 = Lemah/tidak valid, 1 = Sedang, 2 = Kuat. Wajib: 8-64 karakter, ada huruf besar & angka."""
+    """0 = Lemah/tidak valid, 1 = Sedang, 2 = Kuat. Wajib: 6-64 karakter, huruf besar + huruf kecil + angka + simbol."""
     pw = str(pw or '')
     if not _PW_RE.match(pw):
         return 0
-    if not (re.search(r'[A-Z]', pw) and re.search(r'\d', pw)):
+    if not (re.search(r'[A-Z]', pw) and re.search(r'[a-z]', pw) and re.search(r'\d', pw) and re.search(r'[^A-Za-z0-9]', pw)):
         return 0
-    pts = (1 if re.search(r'[a-z]', pw) else 0) + (1 if re.search(r'[^A-Za-z0-9]', pw) else 0) \
-        + (1 if len(pw) >= 10 else 0) + (1 if len(pw) >= 12 else 0)
-    return 2 if pts >= 3 else 1
+    return 2 if len(pw) >= 10 else 1
+
+
+PW_MSG = 'Password minimal 6 karakter, wajib huruf besar, huruf kecil, angka, dan simbol.'
+_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 ._\-]{2,19}$')
+
+
+def valid_account_name(n):
+    n = str(n or '')
+    return bool(_NAME_RE.match(n)) and n == n.strip() and not n.isdigit() and '  ' not in n
 
 
 def _acc_load():
@@ -507,7 +514,7 @@ def _acc_load():
                     for ln in f:
                         p = ln.rstrip('\n').split('|')
                         if len(p) >= 5 and p[0].isdigit():
-                            rows[p[0]] = {'salt': p[1], 'hash': p[2], 'created': p[3], 'updated': p[4]}
+                            rows[p[0]] = {'salt': p[1], 'hash': p[2], 'created': p[3], 'updated': p[4], 'name': (p[5] if len(p) > 5 else '')}
             _acc_cache['sig'] = sig
             _acc_cache['rows'] = rows
         return _acc_cache['rows']
@@ -517,16 +524,28 @@ def _acc_hash(pw, salt_hex):
     return hashlib.pbkdf2_hmac('sha256', pw.encode('utf-8'), bytes.fromhex(salt_hex), PBKDF2_ITER).hex()
 
 
-def _acc_set(chat_id, pw):
+def _acc_set(chat_id, pw, name=None):
     with accounts_lock:
         rows = dict(_acc_load())
         salt = secrets.token_hex(16)
         now = str(int(time.time()))
         old = rows.get(chat_id)
-        rows[chat_id] = {'salt': salt, 'hash': _acc_hash(pw, salt), 'created': old['created'] if old else now, 'updated': now}
-        text = ''.join(k + '|' + v['salt'] + '|' + v['hash'] + '|' + v['created'] + '|' + v['updated'] + '\n' for k, v in rows.items())
+        nm = name if name is not None else (old.get('name', '') if old else '')
+        rows[chat_id] = {'salt': salt, 'hash': _acc_hash(pw, salt), 'created': old['created'] if old else now, 'updated': now, 'name': nm}
+        text = ''.join(k + '|' + v['salt'] + '|' + v['hash'] + '|' + v['created'] + '|' + v['updated'] + '|' + v.get('name', '') + '\n' for k, v in rows.items())
         _write_atomic(F_ACCOUNTS, text)
         _acc_cache['sig'] = None
+
+
+def acc_name_owner(name):
+    """chat_id pemilik nama akun (tanpa peduli huruf besar/kecil) atau None."""
+    low = str(name or '').strip().lower()
+    if not low:
+        return None
+    for cid, r in _acc_load().items():
+        if r.get('name', '').lower() == low:
+            return cid
+    return None
 
 
 def _acc_verify(chat_id, pw):
@@ -581,18 +600,38 @@ def api_auth_lookup():
                 if chat:
                     user_map_update(q, chat.get('username'), _tg_name(chat), force=True)
                     row = user_map_get(q)
-        elif re.fullmatch(r'@?[A-Za-z][A-Za-z0-9_]{4,31}', q):
+        elif q.startswith('@') and re.fullmatch(r'@[A-Za-z][A-Za-z0-9_]{4,31}', q):
             chat_id, row = user_map_find_username(q)
+        elif re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._\-]{2,31}", q):
+            owner = acc_name_owner(q)                     # 1) Nama Akun yang didaftarkan user
+            if owner:
+                chat_id, row = owner, (user_map_get(owner) or {'nama': '', 'username': ''})
+            elif re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{4,31}', q):
+                chat_id, row = user_map_find_username(q)   # 2) username Telegram tanpa @
         else:
-            return _auth_fail('BAD_ID', 'Masukkan ID Telegram (angka) atau @username.', 400)
+            return _auth_fail('BAD_ID', 'Masukkan Username / Nama Akun / ID Telegram.', 400)
         if not row:
             return jsonify({"status": "OK", "found": False, "chat_id": chat_id or '', "registered": False, "has_account": False})
-        return jsonify({"status": "OK", "found": True, "chat_id": chat_id, "nama": row['nama'] or 'User',
-                        "username": row['username'], "registered": _user_registered(chat_id),
-                        "has_account": chat_id in _acc_load()})
+        acc = _acc_load().get(chat_id)
+        return jsonify({"status": "OK", "found": True, "chat_id": chat_id, "nama": row.get('nama') or 'User',
+                        "username": row.get('username', ''), "registered": _user_registered(chat_id),
+                        "has_account": bool(acc), "account_name": (acc or {}).get('name', '')})
     except Exception as e:
         print('[API] lookup error: ' + str(e))
         return _auth_fail('SERVER', 'Terjadi kesalahan server, coba lagi.', 500)
+
+
+@app.route('/api/auth/check-name', methods=['GET'])
+def api_auth_check_name():
+    if not _rate_ok('auth_name', 60, 60):
+        return _auth_fail('RATE_LIMIT', 'Terlalu banyak permintaan.', 429)
+    n = request.args.get('name', '').strip()
+    if not valid_account_name(n):
+        return jsonify({"status": "OK", "valid": False, "available": False, "message": "Nama 3-20 karakter: huruf, angka, spasi, titik, strip. Tidak boleh angka saja."})
+    taken = acc_name_owner(n)
+    me = str(request.args.get('chat_id', ''))
+    ok = (not taken) or (taken == me)
+    return jsonify({"status": "OK", "valid": True, "available": ok, "message": "Nama tersedia" if ok else "Nama sudah dipakai, pilih yang lain"})
 
 
 @app.route('/api/auth/check-password', methods=['POST'])
@@ -755,15 +794,28 @@ def api_auth_verify():
         now = time.time()
         pw_new = str(data.get('password', '')) if purpose == 'register' else str(data.get('new_password', ''))
         rtok = str(data.get('reset_token', ''))
+        check_only = bool(data.get('check_only')) and purpose in ('register', 'reset_confirm')
         # validasi syarat tujuan SEBELUM kode dikonsumsi
         if purpose == 'register' and pw_level(pw_new) == 0:
-            return _auth_fail('BAD_PASSWORD', 'Password minimal 8 karakter, wajib ada huruf besar dan angka.', 400)
+            return _auth_fail('BAD_PASSWORD', PW_MSG, 400)
+        ref_ok, ref_msg, ref_by = True, '', None
+        acc_name = str(data.get('account_name', '')).strip()
+        if purpose == 'register':
+            if not valid_account_name(acc_name):
+                return _auth_fail('BAD_NAME', 'Nama akun 3-20 karakter: huruf, angka, spasi, titik, strip (tidak boleh angka saja).', 400)
+            if acc_name_owner(acc_name):
+                return _auth_fail('NAME_TAKEN', 'Nama akun sudah dipakai, pilih nama lain.', 400)
+            ref_ok, ref_msg, ref_by = ref_validate(data.get('ref_code', ''), chat_id, dev)
+            if not ref_ok:
+                return _auth_fail('BAD_REF', ref_msg, 400)
+        if purpose == 'reset' and pw_new and pw_level(pw_new) == 0:
+            return _auth_fail('BAD_PASSWORD', PW_MSG, 400)
         if purpose == 'reset_confirm':
             rt = _reset_tok.get(chat_id)
             if not rt or rt['exp'] < now or not hmac.compare_digest(rt['dev'], dev) or not hmac.compare_digest(rt['tok'], rtok):
                 return _auth_fail('RESET_REQUIRED', 'Sesi reset habis. Ulangi dari awal (Lupa Password).', 400)
             if pw_level(pw_new) == 0:
-                return _auth_fail('BAD_PASSWORD', 'Password minimal 8 karakter, wajib ada huruf besar dan angka.', 400)
+                return _auth_fail('BAD_PASSWORD', PW_MSG, 400)
         if purpose == 'login' and not _pw_ok_valid(chat_id, dev):
             return _auth_fail('PASSWORD_REQUIRED', 'Masukkan password yang benar dulu.', 400)
         lk = _lock_until.get(key, 0)
@@ -791,7 +843,10 @@ def api_auth_verify():
                     return _auth_fail('LOCKED', 'Terlalu banyak kode salah. Permintaan kode dikunci 5 menit.', 429, retry_after=300)
                 return _auth_fail('CODE_WRONG', 'Mohon maaf kode salah, silahkan coba lagi.', 400,
                                   remaining=OTP_MAX_TRIES - rec['tries'])
-            _otp.pop(key, None)   # sekali pakai: langsung hangus
+            if not check_only:
+                _otp.pop(key, None)   # sekali pakai: langsung hangus
+        if check_only:
+            return jsonify({"status": "OK", "checked": True, "message": "Kode benar."})
         ip = _client_ip()
         ua = request.headers.get('User-Agent', '')[:200]
         if purpose == 'logout':
@@ -802,13 +857,21 @@ def api_auth_verify():
         if purpose == 'register':
             if chat_id in _acc_load():
                 return _auth_fail('ACCOUNT_EXISTS', 'Akun ini sudah dibuat.', 409)
-            _acc_set(chat_id, pw_new)
+            _acc_set(chat_id, pw_new, acc_name)
             audit('REGISTER', chat_id, ip)
             chat = _tg_get_chat(chat_id)
             if chat:
                 user_map_update(chat_id, chat.get('username'), _tg_name(chat), force=True)
+            if ref_by:
+                ref_on_register(ref_by, chat_id, dev, _tg_name(chat) if chat else 'Pengguna baru')
             threading.Thread(target=send_message_to_telegram, args=(chat_id, "🆕 <b>AKUN PAKEL STORE BERHASIL DIBUAT</b>\n\nSekarang kamu bisa login di APK dengan ID + password + kode verifikasi.\n🕐 " + _esc(_wib_now())), daemon=True).start()
-            return jsonify({"status": "OK", "message": "Akun berhasil dibuat.", "created": True})
+            return jsonify({"status": "OK", "message": "Akun berhasil dibuat.", "created": True, "account_name": acc_name})
+        if purpose == 'reset' and pw_new:
+            _acc_set(chat_id, pw_new)
+            audit('PASSWORD_RESET', chat_id, ip)
+            removed = _kick_sessions(chat_id)
+            threading.Thread(target=send_message_to_telegram, args=(chat_id, "🔑 <b>PASSWORD BERHASIL DIUBAH</b>\n\nPassword akunmu di APK sudah diganti dan semua perangkat dikeluarkan (" + str(removed) + " sesi).\n🌐 IP: <code>" + _esc(ip) + "</code>\n🕐 " + _esc(_wib_now()) + "\n\nBukan kamu? Segera hubungi admin."), daemon=True).start()
+            return jsonify({"status": "OK", "message": "Password berhasil diubah.", "reset_done": True, "kicked": removed})
         if purpose == 'reset':
             tok = secrets.token_urlsafe(24)
             _reset_tok[chat_id] = {'tok': tok, 'dev': dev, 'exp': now + 600}
@@ -849,7 +912,7 @@ def api_auth_verify():
         nama = _tg_name(chat)
         if chat:
             user_map_update(chat_id, chat.get('username'), nama, force=True)
-        return jsonify({"status": "OK", "token": token, "chat_id": chat_id, "nama": nama})
+        return jsonify({"status": "OK", "token": token, "chat_id": chat_id, "nama": nama, "account_name": _acc_load().get(chat_id, {}).get("name", "")})
     except Exception as e:
         print('[API] verify error: ' + str(e))
         _notify_admin_error('verify', e)
@@ -2339,7 +2402,7 @@ def api_referral():
     link = f"https://t.me/{bot_username}?start=ref_{chat_id}"
     return jsonify({
         "status": "OK",
-        "data": {"total_ref": total, "bonus_cair": bonus_cair,
+        "data": {"total_ref": total, "bonus_cair": bonus_cair, "kode": ref_code_of(chat_id), "poin_reff": bonus_cair * 10,
                  "link": link, "bot_username": bot_username}
     })
 
@@ -2945,6 +3008,7 @@ def api_admin_acc_order():
                 return jsonify({"status": "ERROR", "message": "Gagal menyimpan status order"}), 500
 
         audit('ACC', target_chat_id, resi + ' ' + target_paket)
+        threading.Thread(target=finalize_order_notifications, args=(resi, 'BERHASIL'), daemon=True).start()
         # ---- Efek samping (di luar lock orders)
         try: _api_set_coupon_status(target_chat_id, "USED")
         except Exception: pass
@@ -2959,10 +3023,11 @@ def api_admin_acc_order():
         except Exception: pass
 
         # FIX: ACC lewat APK dulu TIDAK memicu bonus referral & notifikasi naik tier (hanya ACC lewat bot).
+        try: apply_referral_first_order(target_chat_id)
+        except Exception as e: print(f"[API] referral bonus error: {e}")
         bm = _bot_module()
         if bm is not None:
-            try: bm._apply_referral_bonus_if_eligible_helper(target_chat_id)
-            except Exception as e: print(f"[API] referral bonus error: {e}")
+            pass
             try: bm.check_tier_upgrade(target_chat_id)
             except Exception as e: print(f"[API] tier upgrade error: {e}")
 
@@ -3029,6 +3094,7 @@ def api_admin_reject_order():
         try: _api_set_coupon_status(target_chat_id, "AVAILABLE")
         except Exception: pass
         audit('REJECT', target_chat_id, resi)
+        threading.Thread(target=finalize_order_notifications, args=(resi, 'DITOLAK'), daemon=True).start()
         try: _api_write_inbox(target_chat_id, "order_reject", "Pesanan ditolak", "Resi: "+str(resi))
         except Exception: pass
 
@@ -3885,6 +3951,8 @@ def api_admin_create_paket():
             print("[API] create-paket stok error: " + str(e))
 
         announce_new_paket(kode, nama, kategori, harga, poin, stok)
+        if str(data.get('panduan', '')).strip():
+            panduan_set(kode, str(data.get('panduan')))
 
         print("[API] Custom paket dibuat: " + kode + " (" + nama + ")")
         return jsonify({"status": "OK", "kode": kode, "nama": nama, "harga": harga, "poin": poin, "stok": stok, "kategori": kategori})
@@ -4269,6 +4337,22 @@ def clean_storage():
             pass
         except Exception as e:
             print('[API] clean_storage ' + folder + ': ' + str(e))
+    try:
+        keep_m = []
+        for ln in _read_lines_safe(F_RCPT_MEDIA):
+            p = ln.split('|')
+            if len(p) >= 2 and p[1].isdigit() and now - int(p[1]) > 14 * 86400:
+                try:
+                    os.remove(os.path.join(CHAT_DIR, p[0]))
+                    removed += 1
+                except FileNotFoundError:
+                    pass
+            else:
+                keep_m.append(ln)
+        if os.path.exists(F_RCPT_MEDIA):
+            _write_atomic(F_RCPT_MEDIA, ''.join(k + '\n' for k in keep_m))
+    except Exception as e:
+        print('[API] clean struk lama: ' + str(e))
     try:
         for name in os.listdir(DATA_DIR):
             fp = os.path.join(DATA_DIR, name)
@@ -4902,11 +4986,13 @@ def _my_msgs(thread, viewer, after, limit=100):
     new = [m for m in lst if m['id'] > after]
     if after == 0:
         new = new[-limit:]
-    st_map = {}
+    st_map, omap = {}, {}
     for m in lst[-60:]:
         if m['sender'] == viewer:
             st_map[m['id']] = _msg_out(m, viewer)['st']
-    return [_msg_out(m, viewer) for m in new], st_map
+        if m['kind'] == 'order' and m['text'] not in omap:
+            omap[m['text']] = _order_info(m['text'])
+    return [_msg_out(m, viewer) for m in new], st_map, omap
 
 
 def _tg_name_of(thread):
@@ -5040,8 +5126,8 @@ def _int_arg(name, default=0):
 def api_chat_sync():
     thread = g.session['chat']
     chat_presence_touch_user(thread)
-    msgs, st_map = _my_msgs(thread, 'u', _int_arg('after'))
-    return jsonify({"status": "OK", "msgs": msgs, "st_map": st_map,
+    msgs, st_map, omap = _my_msgs(thread, 'u', _int_arg('after'))
+    return jsonify({"status": "OK", "msgs": msgs, "st_map": st_map, "orders": omap,
                     "peer": {"online": _online('a'), "last_seen": int(_adm_seen[0])}})
 
 
@@ -5143,7 +5229,7 @@ def api_admin_chat_messages():
     thread = request.args.get('thread', '').strip()
     if not re.fullmatch(r'\d{8,15}', thread):
         return jsonify({"status": "ERROR", "message": "thread tidak valid"}), 400
-    msgs, st_map = _my_msgs(thread, 'a', _int_arg('after'))
+    msgs, st_map, omap = _my_msgs(thread, 'a', _int_arg('after'))
     nm, un = _tg_name_of(thread)
     acc = None
     try:
@@ -5154,7 +5240,7 @@ def api_admin_chat_messages():
                 break
     except Exception as e:
         print('[API] banner acc gagal: ' + str(e))
-    return jsonify({"status": "OK", "msgs": msgs, "st_map": st_map, "nama": nm, "username": un, "last_acc_order": acc,
+    return jsonify({"status": "OK", "msgs": msgs, "st_map": st_map, "orders": omap, "nama": nm, "username": un, "last_acc_order": acc,
                     "peer": {"online": _online('u', thread), "last_seen": int(_cs(thread, 'u')['seen'])}})
 
 
@@ -5238,6 +5324,70 @@ def chat_admin_post_file(thread, fname, data, caption=''):
     return True, 'ok'
 
 
+# ---------- FOTO PROFIL KUSTOM (ala Gmail): user_avatars/<chat_id>.jpg ----------
+USER_AV_DIR = os.path.join(DATA_DIR, 'user_avatars')
+
+
+def _custom_avatar_path(cid):
+    return os.path.join(USER_AV_DIR, str(cid) + '.jpg')
+
+
+@app.route('/api/user/upload-avatar', methods=['POST'])
+@_user_auth
+def api_user_upload_avatar():
+    if not _rate_ok('upl_avatar', 6, 600):
+        return _auth_fail('RATE_LIMIT', 'Terlalu sering ganti foto. Coba lagi beberapa menit lagi.', 429)
+    f = request.files.get('file')
+    if not f or not f.filename:
+        return jsonify({"status": "ERROR", "message": "Pilih foto dulu"}), 400
+    data = f.read(3 * 1024 * 1024 + 1)
+    if len(data) > 3 * 1024 * 1024:
+        return jsonify({"status": "ERROR", "message": "Foto maksimal 3 MB"}), 413
+    if not (data[:3] == b'\xff\xd8\xff' or data[:8] == b'\x89PNG\r\n\x1a\n' or (data[:4] == b'RIFF' and data[8:12] == b'WEBP')):
+        return jsonify({"status": "ERROR", "message": "Format harus JPG / PNG / WEBP"}), 400
+    chat = g.session['chat']
+    try:
+        from PIL import Image
+        import io as _io
+        im = Image.open(_io.BytesIO(data))
+        im.load()
+        im = im.convert('RGB')
+        w, h = im.size
+        side = min(w, h)
+        im = im.crop(((w - side) // 2, (h - side) // 2, (w - side) // 2 + side, (h - side) // 2 + side)).resize((320, 320))
+        buf = _io.BytesIO()
+        im.save(buf, format='JPEG', quality=86, optimize=True)
+        out = buf.getvalue()
+    except Exception as e:
+        print('[API] upload-avatar gagal diproses: ' + str(e))
+        return jsonify({"status": "ERROR", "message": "Foto tidak bisa diproses, coba foto lain"}), 400
+    os.makedirs(USER_AV_DIR, exist_ok=True)
+    path = _custom_avatar_path(chat)
+    with _safe_lock('user_avatar_' + chat):
+        for old in os.listdir(USER_AV_DIR):            # bersihkan file lama milik user ini
+            if old.startswith(chat + '.') and old != chat + '.jpg':
+                try:
+                    os.remove(os.path.join(USER_AV_DIR, old))
+                except OSError as e:
+                    print('[API] hapus avatar lama gagal: ' + str(e))
+        _write_atomic_bytes(path, out)
+    audit('AVATAR', chat, 'upload ' + str(len(out)) + ' B')
+    return jsonify({"status": "OK", "v": int(os.path.getmtime(path)), "size": len(out)})
+
+
+@app.route('/api/user/remove-avatar', methods=['POST'])
+@_user_auth
+def api_user_remove_avatar():
+    p = _custom_avatar_path(g.session['chat'])
+    try:
+        if os.path.isfile(p):
+            os.remove(p)
+    except OSError as e:
+        print('[API] remove-avatar gagal: ' + str(e))
+        return jsonify({"status": "ERROR", "message": "Gagal menghapus foto"}), 500
+    return jsonify({"status": "OK"})
+
+
 # ---------- avatar (foto profil Telegram, di-cache) ----------
 @app.route('/api/user/avatar/<cid>', methods=['GET'], endpoint='api_user_avatar')
 @app.route('/api/avatar/<cid>', methods=['GET'])
@@ -5250,6 +5400,12 @@ def api_avatar(cid):
         return jsonify({"status": "UNAUTHORIZED"}), 401
     if not _rate_ok('avatar', 60, 60):
         return jsonify({"status": "ERROR"}), 429
+    cust = _custom_avatar_path(cid)
+    if os.path.isfile(cust):                                  # foto kustom user menang atas foto Telegram
+        from flask import send_file as _sf
+        resp = _sf(cust, mimetype='image/jpeg')
+        resp.headers['Cache-Control'] = 'private, max-age=60'
+        return resp
     os.makedirs(os.path.join(DATA_DIR, 'avatars'), exist_ok=True)
     fp = os.path.join(DATA_DIR, 'avatars', cid + '.jpg')
     none = os.path.join(DATA_DIR, 'avatars', cid + '.none')
@@ -6045,12 +6201,340 @@ def _run_cmd_x(cmd):
         else:
             ok, val = cfg_set(a1.lower() + '_down', rest)
             O.append(('ok', a1.upper() + (' DIKUNCI (user melihat pesan error)' if val else ' normal kembali')))
+    elif head == 'setpanduan':
+        if a1 not in get_all_paket_combined_api() or not rest:
+            O.append(('err', 'Format: /setpanduan KODE_PAKET link-atau-panduan   (lihat kode: /listpaket)'))
+        else:
+            panduan_set(a1, rest)
+            O.append(('ok', 'Panduan ' + a1 + ' disimpan. Otomatis dikirim ke pembeli saat ACC.'))
+    elif head == 'panduan':
+        O.append(('out', panduan_get(a1)))
     elif head == 'autopilot':
         ok, val = cfg_set('autopilot_restock', a1 or 'on')
         O.append(('ok', 'Autopilot restock: ' + ('ON' if val else 'OFF')))
     else:
         return None
     return O
+
+
+
+
+# =====================================================================================
+#  BLOK G — STRUK GAMBAR HD, DISPATCHER TERPUSAT, GRUP TESTIMONI BERGAMBAR, PANDUAN, REFERRAL KODE
+# =====================================================================================
+from shared_locks import make_receipt_png, ascii_clean, censor_name, censor_id, panduan_get, panduan_set, DEFAULT_PANDUAN, referrals_lock
+
+GROUP_TESTI_ID = os.environ.get('GROUP_TESTI_ID', '@PakelMlbb')
+GROUP_TESTI_TOPIC = int(os.environ.get('GROUP_TESTI_TOPIC', '368'))
+F_RCPT_SENT = os.path.join(DATA_DIR, "receipt_sent.txt")
+F_RCPT_MEDIA = os.path.join(DATA_DIR, "receipt_media.txt")
+F_TESTI_POSTED = os.path.join(DATA_DIR, "testi_posted.txt")
+F_PENDING_TESTI = os.path.join(DATA_DIR, "pending_testi.txt")
+F_TESTI_GRUP = os.path.join(DATA_DIR, "testimoni_grup.txt")
+_METODE_LBL = {'TRANSFER': 'TRANSFER DANA/GOPAY', 'QRIS': 'QRIS', 'POIN': 'POIN LOYALITAS'}
+
+
+def _once(path, key):
+    """True = key baru (dicatat). False = sudah pernah (anti-dobel kirim)."""
+    with social_lock:
+        for ln in _read_lines_safe(path):
+            if ln == key:
+                return False
+        with open(path, 'a', encoding='utf-8') as f:
+            f.write(key + '\n')
+    return True
+
+
+def _seen(path, key):
+    return key in _read_lines_safe(path)
+
+
+def _order_dict(resi):
+    for ln in _read_lines_safe(F_ORDERS):
+        p = ln.split('|')
+        if len(p) >= 8 and p[6].strip().upper() == resi:
+            metode = p[9] if len(p) > 9 else 'TRANSFER'
+            cost = ''.join(ch for ch in (p[10] if len(p) > 10 else '') if ch.isdigit())
+            digits = ''.join(ch for ch in p[5] if ch.isdigit())
+            total = (str(cost or digits) + ' POIN') if metode == 'POIN' else ('Rp ' + _rp(digits or 0))
+            return {'chat_id': p[0], 'paket': p[4], 'harga': p[5], 'resi': p[6].strip(), 'status': p[7].strip(),
+                    'ts': int(p[8]) if len(p) > 8 and p[8].isdigit() else int(time.time()), 'metode': metode, 'total_text': total}
+    return None
+
+
+def _save_receipt_media(png):
+    os.makedirs(CHAT_DIR, exist_ok=True)
+    name = secrets.token_hex(8) + '.png'
+    path = os.path.join(CHAT_DIR, name)
+    with open(path + '.part', 'wb') as f:
+        f.write(png)
+    os.replace(path + '.part', path)
+    with social_lock:
+        with open(F_RCPT_MEDIA, 'a', encoding='utf-8') as f:
+            f.write(name + '|' + str(int(time.time())) + '\n')
+    return name, len(png)
+
+
+def _tg_send_photo_or_text(chat, png, fname, caption, thread=None, parse_html=False):
+    """sendPhoto; kalau gagal otomatis fallback sendMessage teks. Return True kalau salah satunya berhasil."""
+    data = {'chat_id': chat, 'caption': caption[:1000]}
+    if parse_html:
+        data['parse_mode'] = 'HTML'
+    if thread:
+        data['message_thread_id'] = thread
+    if _tg_api('sendPhoto', data, {'photo': (fname, png)}, timeout=40):
+        return True
+    print('[API] sendPhoto gagal -> fallback sendMessage ke ' + str(chat))
+    d2 = {'chat_id': chat, 'text': caption[:3500]}
+    if parse_html:
+        d2['parse_mode'] = 'HTML'
+    if thread:
+        d2['message_thread_id'] = thread
+    return _tg_api('sendMessage', d2)
+
+
+def _bonus_for(chat, metode):
+    if metode == 'POIN':
+        return 0
+    try:
+        return int(10 * _api_get_tier_multiplier(chat))
+    except Exception as e:
+        print('[API] bonus poin gagal: ' + str(e))
+        return 10
+
+
+def finalize_order_notifications(resi, status):
+    """SATU pintu untuk ACC/TOLAK (bot & APK): struk HD ke DM + Chat APK, panduan, dan testimoni grup. Anti-dobel."""
+    resi = str(resi).strip().upper()
+    if status not in ('BERHASIL', 'DITOLAK'):
+        return 'skip'
+    if not _once(F_RCPT_SENT, resi + '|' + status):
+        return 'dup'
+    o = _order_dict(resi)
+    if not o:
+        return 'noorder'
+    chat = o['chat_id']
+    um = user_map_get(chat) or {}
+    sig = receipt_sig(o['resi'], chat, o['paket'], o['harga'])
+    data = {'resi': o['resi'], 'status': status, 'ts': int(time.time()), 'nama': um.get('nama') or 'User', 'username': um.get('username', ''),
+            'chat_id': chat, 'paket': o['paket'], 'poin_bonus': _bonus_for(chat, o['metode']), 'metode': o['metode'],
+            'total_text': o['total_text'], 'sig': sig}
+    try:
+        png = make_receipt_png(data, censor=False)
+    except Exception as e:
+        print('[API] gagal membuat struk: ' + str(e))
+        _notify_admin_error('struk', e)
+        png = None
+    hari, jam = wib_long(data['ts'])
+    ok = status == 'BERHASIL'
+    cap = (("✅ <b>TRANSAKSI BERHASIL (DI-ACC)</b>" if ok else "❌ <b>TRANSAKSI DITOLAK</b>") + "\n\n🔑 Resi: <code>" + _esc(o['resi']) + "</code>\n📦 " + _esc(o['paket']) +
+           "\n💳 " + _METODE_LBL.get(o['metode'], o['metode']) + " • <b>" + _esc(o['total_text']) + "</b>\n🕐 " + _esc(hari + ' • ' + jam) +
+           ("\n🔏 Kode Struk: <code>" + sig + "</code>" if ok else "\n\n📝 Catatan: Bukti transfer tidak valid / mutasi belum masuk. Hubungi admin lewat menu Chat di APK."))
+    try:
+        if png:
+            name, size = _save_receipt_media(png)
+            chat_admin_post(chat, _clean_field(('✅ Pesanan di-ACC. ' if ok else '❌ Pesanan ditolak. ') + 'Struk ' + o['resi'], 200), name, 'Struk-' + o['resi'] + '.png', size, 'image', notify_user=False)
+            _tg_send_photo_or_text(chat, png, 'struk-' + o['resi'] + '.png', cap, parse_html=True)
+        else:
+            send_message_to_telegram(chat, cap)
+    except Exception as e:
+        print('[API] kirim struk gagal: ' + str(e))
+        try:
+            send_message_to_telegram(chat, cap)
+        except Exception as e2:
+            print('[API] fallback teks gagal: ' + str(e2))
+    if ok:
+        try:
+            kode = _name_to_kode().get(o['paket'])
+            teks = panduan_get(kode) if kode else DEFAULT_PANDUAN
+            chat_admin_post(chat, teks, notify_user=False)
+            send_message_to_telegram(chat, "📥 <b>PANDUAN PEMASANGAN</b>\n\n" + _esc(teks))
+        except Exception as e:
+            print('[API] kirim panduan gagal: ' + str(e))
+        try:
+            post_group_testimoni({'id': 'real-' + o['resi'], 'real': True, 'resi': o['resi'], 'nama': data['nama'], 'chat_id': chat,
+                                  'paket': o['paket'], 'harga_text': o['total_text'], 'metode': o['metode'], 'ts': data['ts'],
+                                  'poin_bonus': data['poin_bonus'], 'sig': sig})
+        except Exception as e:
+            print('[API] testimoni grup gagal: ' + str(e))
+    audit('STRUK_' + status, chat, o['resi'])
+    return 'sent'
+
+
+# ---------- grup testimoni (1 fungsi terpusat: REAL & AUTO) ----------
+def _testi_grup_append(ts, nama, paket, harga):
+    with _safe_lock("testimoni_grup"):
+        key = str(int(ts)) + "|" + str(nama) + "|"
+        lines = _read_lines_safe(F_TESTI_GRUP)
+        if any(ln.startswith(key) for ln in lines):
+            return
+        lines.append(key + str(paket).replace("|", "/") + "|" + str(harga).replace("|", "/"))
+        _write_atomic(F_TESTI_GRUP, "\n".join(lines[-300:]) + "\n")
+
+
+def _testi_caption(e):
+    hari, jam = wib_long(e['ts'])
+    return ("🚨 REAL-TIME TRANSACTION REPORT 🚨\n\n"
+            "✅ Buyer: " + censor_name(e['nama']) + "\n🆔 ID: " + censor_id(e['chat_id']) + "\n"
+            "📦 Item: " + ascii_clean(e['paket'], '-') + "\n"
+            "💵 Total: " + e['harga_text'] + " (" + _METODE_LBL.get(e['metode'], e['metode']) + ")\n"
+            "🔑 Resi: " + str(e['resi']).upper() + "\n⏱️ Waktu: " + hari + " • " + jam + "\n"
+            "🔒 Status: SUCCESS & SCRIPT DELIVERED\n\n"
+            "🔥 Terima kasih telah berbelanja di Official Pakel MlbbStore! Aman, lancar, & anti-detect. 🤖 @Pakel_Mlbb_Store_bot")
+
+
+def _queue_testi(e):
+    try:
+        import json as _j
+        with social_lock:
+            with open(F_PENDING_TESTI, 'a', encoding='utf-8') as f:
+                f.write('|'.join([str(e['id']), str(e['ts']), str(e['nama']), str(e['paket']).replace('|', '/'), str(e['harga_text']).replace('|', '/'),
+                                  _enc(_testi_caption(e)), _enc(_j.dumps(e, ensure_ascii=True))]) + '\n')
+    except Exception as ex:
+        print('[API] antre testimoni gagal: ' + str(ex))
+
+
+def post_group_testimoni(e, queue=True):
+    """Kirim testimoni ke grup sebagai FOTO STRUK (nama & ID disensor) + caption yang 100% cocok. Anti-dobel (id unik)."""
+    if _seen(F_TESTI_POSTED, e['id']):
+        return True
+    cap = _testi_caption(e)
+    try:
+        png = make_receipt_png({'resi': e['resi'], 'status': 'BERHASIL', 'ts': e['ts'], 'nama': e['nama'], 'username': '', 'chat_id': e['chat_id'],
+                                'paket': e['paket'], 'poin_bonus': e.get('poin_bonus', 0), 'metode': e['metode'], 'total_text': e['harga_text'],
+                                'sig': e.get('sig') or receipt_sig(e['resi'], e['chat_id'], e['paket'], e['harga_text'])}, censor=True)
+    except Exception as ex:
+        print('[API] struk grup gagal dibuat: ' + str(ex))
+        png = None
+    ok = _tg_send_photo_or_text(GROUP_TESTI_ID, png, 'testimoni-' + str(e['resi']).lower() + '.png', cap, GROUP_TESTI_TOPIC) if png else \
+        _tg_api('sendMessage', {'chat_id': GROUP_TESTI_ID, 'text': cap, 'message_thread_id': GROUP_TESTI_TOPIC})
+    if ok:
+        with social_lock:
+            with open(F_TESTI_POSTED, 'a', encoding='utf-8') as f:
+                f.write(e['id'] + '\n')
+        if not e.get('real'):
+            _testi_grup_append(e['ts'], e['nama'], e['paket'], e['harga_text'])
+        return True
+    if queue:
+        _queue_testi(e)
+    return False
+
+
+def flush_group_testi_queue():
+    """Kirim ulang antrean offline (foto struk; fallback teks). Tanpa duplikat."""
+    import json as _j
+    try:
+        with social_lock:
+            lines = _read_lines_safe(F_PENDING_TESTI)
+        if not lines:
+            return 0
+        keep, sent = [], 0
+        for ln in lines[-300:]:
+            p = ln.split('|')
+            if len(p) < 6:
+                continue
+            e = None
+            if len(p) >= 7:
+                try:
+                    e = _j.loads(_dec(p[6]))
+                except Exception as ex:
+                    print('[API] json antrean rusak: ' + str(ex))
+            if e:
+                if post_group_testimoni(e, queue=False):
+                    sent += 1
+                else:
+                    keep.append(ln)
+            else:
+                if _tg_api('sendMessage', {'chat_id': GROUP_TESTI_ID, 'text': _dec(p[5]), 'message_thread_id': GROUP_TESTI_TOPIC}):
+                    _testi_grup_append(int(p[1]) if p[1].isdigit() else int(time.time()), p[2], p[3], p[4])
+                    sent += 1
+                else:
+                    keep.append(ln)
+        if len(keep) != len(lines):
+            with social_lock:
+                _write_atomic(F_PENDING_TESTI, ''.join(k + '\n' for k in keep))
+        return sent
+    except Exception as ex:
+        print('[API] flush antrean gagal: ' + str(ex))
+        return 0
+
+
+# ---------- referral berkode PKL-<chat_id> ----------
+def ref_code_of(chat):
+    return 'PKL-' + str(chat)
+
+
+def _device_claimed_by_other(kind, dev, chat, lifetime=False):
+    day = '*' if lifetime else datetime.now(WIB).strftime('%Y-%m-%d')
+    for ln in _read_lines_safe(F_DEVCLAIM):
+        p = ln.split('|')
+        if len(p) >= 4 and p[0] == day and p[1] == kind and p[2] == dev:
+            return p[3] != chat
+    return False
+
+
+def ref_validate(code, new_chat, dev):
+    """(ok, pesan, referrer). Kosong = OK tanpa referrer (opsional)."""
+    code = str(code or '').strip().upper()
+    if not code:
+        return True, '', None
+    m = re.fullmatch(r'PKL-(\d{8,15})', code)
+    if not m:
+        return False, 'Format kode referral salah. Contoh: PKL-8772023108', None
+    ref = m.group(1)
+    if ref == new_chat:
+        return False, 'Tidak bisa memakai kode referral milik sendiri.', None
+    if ref not in _acc_load():
+        return False, 'Kode referral tidak terdaftar.', None
+    if any(r['chat'] == ref and hmac.compare_digest(r['dev'], dev) for r in _sess_load()):
+        return False, 'Kode referral tidak valid untuk perangkat ini.', None
+    if _device_claimed_by_other('referral', dev, new_chat, lifetime=True):
+        return False, 'Perangkat ini sudah pernah dipakai untuk referral akun lain.', None
+    return True, '', ref
+
+
+def ref_on_register(referrer, new_chat, dev, nama):
+    if not referrer:
+        return
+    try:
+        _device_claim('referral', dev, new_chat, lifetime=True)
+        if register_referral(referrer, new_chat):
+            title = '🎉 Undangan Berhasil!'
+            body = 'Pengguna ' + nama + ' telah mendaftar memakai kode referral kamu. Bonus +10 Poin otomatis cair saat transaksi pertamanya DI-ACC!'
+            _api_write_inbox(referrer, 'referral', title, body)
+            send_message_to_telegram(referrer, "🎉 <b>Undangan Berhasil!</b>\n\nPengguna <b>" + _esc(nama) + "</b> telah mendaftar memakai kode referral kamu. Bonus <b>+10 Poin</b> otomatis cair saat transaksi pertamanya DI-ACC!")
+            audit('REFERRAL_DAFTAR', new_chat, 'oleh ' + referrer)
+    except Exception as e:
+        print('[API] ref_on_register gagal: ' + str(e))
+
+
+def apply_referral_first_order(buyer):
+    """Dipanggil saat order DI-ACC (bot & APK). +10 poin untuk pemilik kode DAN pembeli baru, 1x seumur hidup."""
+    buyer = str(buyer)
+    referrer = None
+    with referrals_lock:
+        rows, changed = [], False
+        for ln in _read_lines_safe(F_REFERRALS):
+            p = ln.split('|')
+            if len(p) == 4:
+                if p[1] == buyer and p[3] == 'BELUM_BONUS' and not referrer:
+                    p[3] = 'SUDAH_BONUS'
+                    referrer = p[0]
+                    changed = True
+                rows.append('|'.join(p))
+        if changed:
+            _write_atomic(F_REFERRALS, '\n'.join(rows) + '\n')
+    if not referrer:
+        return False
+    nama = (user_map_get(buyer) or {}).get('nama') or 'teman kamu'
+    add_user_points(referrer, 10, 'Bonus referral (transaksi pertama ' + buyer + ')')
+    add_user_points(buyer, 10, 'Bonus referral (transaksi pertama pakai kode ' + ref_code_of(referrer) + ')')
+    _api_write_inbox(referrer, 'referral', '💰 Bonus Referral +10 Poin', 'Kamu dapat +10 Poin karena pengguna ' + nama + ' telah menyelesaikan transaksi pertamanya memakai kode referral kamu!')
+    _api_write_inbox(buyer, 'referral', '🎁 Bonus +10 Poin', 'Transaksi pertamamu di-ACC pakai kode referral ' + ref_code_of(referrer) + '. +10 Poin masuk ke saldo!')
+    threading.Thread(target=send_message_to_telegram, args=(referrer, "💰 <b>Selamat!</b> Kamu dapat <b>+10 Poin</b> karena pengguna <b>" + _esc(nama) + "</b> telah menyelesaikan transaksi pertamanya memakai kode referral kamu!"), daemon=True).start()
+    threading.Thread(target=send_message_to_telegram, args=(buyer, "🎁 <b>Bonus +10 Poin!</b> Transaksi pertamamu di-ACC memakai kode referral <code>" + ref_code_of(referrer) + "</code>. Poin sudah masuk ke saldo."), daemon=True).start()
+    audit('REFERRAL_BONUS', buyer, 'referrer=' + referrer)
+    return True
 
 
 if __name__ == '__main__':
